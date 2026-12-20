@@ -1,0 +1,177 @@
+{
+  "libMoltenVK.dylib": {
+    "package": "molten-vk",
+    "sha256": "5c770bb06a7b8e51f5694e7a4b6969b64da1b6f3332026164f9dc074e0c74543",
+    "version": "1.4.2"
+  },
+  "libSvtAv1Enc.4.3.0.dylib": {
+    "package": "svt-av1",
+    "sha256": "437b7ea962b3bb22654ff1af49de64c2fd3a0fa46aa4ae25592728f0d6c49d7d",
+    "version": "4.3.0"
+  },
+  "libass.9.dylib": {
+    "package": "libass",
+    "sha256": "077507a6ee0962d0e2917edf925dbde1919410044c130bbcd8621a02c32b4ed8",
+    "version": "0.17.5_1"
+  },
+  "libavcodec.63.24.100.dylib": {
+    "package": "ffmpeg",
+    "sha256": "51054e51ca1391cab7a946a63415f698b1afb70f09f5ca096c7bb68f92b43d8f",
+    "version": "9.1_1"
+  },
+  "libavfilter.12.8.100.dylib": {
+    "package": "ffmpeg",
+    "sha256": "93d6a44bb9115fe5898416340fc67f50ec70b04d3dfe9ba44b830207a2c3f739",
+    "version": "9.1_1"
+  },
+  "libavformat.63.16.100.dylib": {
+    "package": "ffmpeg",
+    "sha256": "4a0d6ffe93b92c0948fd697c9d4354c57ba5411d0c4a5a18886b40a103a299aa",
+    "version": "9.1_1"
+  },
+  "libavutil.61.19.100.dylib": {
+    "package": "ffmpeg",
+    "sha256": "d3114447135d202fe6c81ec221fc037a7ac7f06e2566150a416106e7f0c11dbe",
+    "version": "9.1_1"
+  },
+  "libbrotlicommon.1.2.1.dylib": {
+    "package": "brotli",
+    "sha256": "51b57b91c8b8cd832a3edf8c4fc3bdd513eda6d54a6a64c755f0a81cb9617ebb",
+    "version": "1.2.1"
+  },
+  "libbrotlidec.1.2.1.dylib": {
+    "package": "brotli",
+    "sha256": "fae34162867b9646622775f52d0384978bf0f1312ffdf12ee2836784c6a8de86",
+    "version": "1.2.1"
+  },
+  "libcrypto.4.dylib": {
+    "package": "openssl@4",
+    "sha256": "658d5e3dc65e9edd3a7d98f788dada205b16e63a918956dfdb3faa662d37115a",
+    "version": "4.1.1"
+  },
+  "libdav1d.7.dylib": {
+    "package": "dav1d",
+    "sha256": "3b4f2599d0aebcfb9984705baa7d84ed77afebab3c3d9d83300d65c126e792c3",
+    "version": "1.5.5"
+  },
+  "libfreetype.6.dylib": {
+    "package": "freetype",
+    "sha256": "ede8ba17feee316a2887da00b72ee3ccd11396fca7efd34fc85e2a713e38523a",
+    "version": "2.15.0"
+  },
+  "libfribidi.0.dylib": {
+    "package": "fribidi",
+    "sha256": "1da95c7454e151995ef388850cb8bd12e3fc639ebb277260e9d4a9b04c9d2814",
+    "version": "1.0.18"
+  },
+  "libglib-2.0.0.dylib": {
+    "package": "glib",
+    "sha256": "3cc941e1075ee0ba4df226022d9596b400f83efa6af734b77564dc118caaabc8",
+    "version": "2.90.3"
+  },
+  "libgraphite2.3.3.1.dylib": {
+    "package": "graphite2",
+    "sha256": "1e042540856224c86bf36ea4d46e67605fdfc69577f1e12efd983531ed71670a",
+    "version": "1.3.15"
+  },
+  "libharfbuzz.0.dylib": {
+    "package": "harfbuzz",
+    "sha256": "4ad234ab570c1b43d2437368959d98ddb88ab80d8f7243255a0b1f5d03f69641",
+    "version": "15.2.0"
+  },
+  "libintl.8.dylib": {
+    "package": "gettext",
+    "sha256": "c4ccc12dacd99bae7cf3e04f6a1a16909b9f6e096f203712a8241462f539785b",
+    "version": "1.0"
+  },
+  "liblcms2.2.dylib": {
+    "package": "little-cms2",
+    "sha256": "2da62392815fa9c880bf9285632f98a9f1d4c534e16c49ce802f1dd87faa0ad3",
+    "version": "2.20"
+  },
+  "liblzma.5.dylib": {
+    "package": "xz",
+    "sha256": "50de3ea703d03c833035cd9f9eaa850ee7acbc657f77eae48a169674f7e5e322",
+    "version": "5.8.5"
+  },
+  "libmp3lame.0.dylib": {
+    "package": "lame",
+    "sha256": "6aaa30aeba57f88b12d023ddd361c3e6f69cd15bc64d6ff897f638e7cc910b91",
+    "version": "4.1"
+  },
+  "libmpg123.0.dylib": {
+    "package": "mpg123",
+    "sha256": "da4a4f5523d99fb1e3b86219a7d414b678f8ed5da12da2f3d08ac30fde6c3258",
+    "version": "1.34.1"
+  },
+  "libopus.0.dylib": {
+    "package": "opus",
+    "sha256": "d67df1a91ad4c8b9bc5b0490930d074231587bae46063165ceb8b86d7e13f5e6",
+    "version": "1.6.1"
+  },
+  "libpcre2-8.0.dylib": {
+    "package": "pcre2",
+    "sha256": "8644eb7796fff4e92c1f173a61885b761124a7aad6e79af3409a528777a475fe",
+    "version": "10.49"
+  },
+  "libplacebo.387.dylib": {
+    "package": "libplacebo",
+    "sha256": "ca2222ee0743f64d74bcab1d8b53c2926182cd40378f8ea914f2a9a1888c646c",
+    "version": "7.387.0"
+  },
+  "libpng16.16.dylib": {
+    "package": "libpng",
+    "sha256": "8bbeb64b87a9af6dbff4ba01584c49c9ee26298ddfdcda763ded5384597ef6c2",
+    "version": "1.6.59"
+  },
+  "libshaderc_shared.1.dylib": {
+    "package": "shaderc",
+    "sha256": "9bc7b1112f20afbe3a42c8d973e2deece99188388192ba8dc94c5b98df25d2c2",
+    "version": "2026.5"
+  },
+  "libssl.4.dylib": {
+    "package": "openssl@4",
+    "sha256": "c6e5cb466c47613e4914fb92ca32629d5e624f71c39708ce2460558509e0e186",
+    "version": "4.1.1"
+  },
+  "libswresample.7.6.100.dylib": {
+    "package": "ffmpeg",
+    "sha256": "25d64b00996bf96d1f1fceae516f5c37ab4932793cfb26eafb8ace4a8aa86cf4",
+    "version": "9.1_1"
+  },
+  "libswscale.10.5.100.dylib": {
+    "package": "ffmpeg",
+    "sha256": "fbcc499d408b44fdbc4f546137d2e67702f6dcd58ea9912fc1089b41a6e43710",
+    "version": "9.1_1"
+  },
+  "libunibreak.8.dylib": {
+    "package": "libunibreak",
+    "sha256": "afb20b19157add29828fb9c33a67b1fbe25c9b1b8edc5cd3c4bfe0f4b570f414",
+    "version": "8.0.1"
+  },
+  "libvmaf.3.dylib": {
+    "package": "libvmaf",
+    "sha256": "3c3070b6d7c11a50348acd0f4ebd30fa52475e65c2501a1767c75e0f323ed526",
+    "version": "3.2.1"
+  },
+  "libvpx.12.dylib": {
+    "package": "libvpx",
+    "sha256": "70b45d43337984bde0a847d8e2ddd2fde99805f2aca157dc4b3bbe978001e531",
+    "version": "1.17.0"
+  },
+  "libvulkan.1.dylib": {
+    "package": "vulkan-loader",
+    "sha256": "3507a3c5ee78a4eb0d2c1186db2dc3a640c6344995db8b2a35afa48a35ee8dbb",
+    "version": "1.4.370.0"
+  },
+  "libx264.165.dylib": {
+    "package": "x264",
+    "sha256": "4e91cf8ccca2b56cf75244da2fcf618680476956ae87488794bdd5791f47231d",
+    "version": "r3222"
+  },
+  "libx265.224.dylib": {
+    "package": "x265",
+    "sha256": "964efae2502bbe8e31f8715b84f3c20a25e368dad71073e9ba2047f95b156e75",
+    "version": "4.4"
+  }
+}

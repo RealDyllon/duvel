@@ -1,0 +1,11 @@
+diff --git a/player/command.c b/player/command.c
+--- a/player/command.c
++++ b/player/command.c
+@@ -2809,6 +2809,7 @@ static int mp_property_video_frame_info(void *ctx, struct m_property *prop,
+     }
+ 
+     struct m_sub_property props[] = {
++        {"pts",             SUB_PROP_DOUBLE(f->pts), .unavailable = f->pts == MP_NOPTS_VALUE},
+         {"picture-type",    SUB_PROP_STR(pict_type), .unavailable = !pict_type},
+         {"interlaced",      SUB_PROP_BOOL(!!(f->fields & MP_IMGFIELD_INTERLACED))},
+         {"tff",             SUB_PROP_BOOL(!!(f->fields & MP_IMGFIELD_TOP_FIRST))},
