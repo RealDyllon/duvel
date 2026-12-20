@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -27,7 +28,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var videoView: MetalVideoView?
     private var appleVideoView: AppleVideoView?
     private var hostingView: NSHostingView<PlayerChrome>?
+    private var homeHostingView: NSHostingView<AppHomeView>?
     private var browserHostingView: NSHostingView<DAVBrowser>?
+    #if SMOKE || DIRECT_SMOKE || DAV_SMOKE
+    private let recentMedia = RecentMediaModel(defaults: nil)
+    #else
+    private let recentMedia = RecentMediaModel()
+    #endif
+    private var homeObserver: AnyCancellable?
+    private var pendingRecent: RecentMedia?
+    private var hadMedia = false
     private var browserModel: DAVBrowserModel?
     private weak var browserReturnFocus: NSResponder?
     private var browserVisible = false
@@ -95,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             player: player,
             onOpen: { [weak self] in self?.presentOpenPanel() },
             onOpenDirect: { [weak self] in self?.presentDirectURL() },
+            onOpenDroppedURL: { [weak self] url in self?.open(url) },
+            onHome: { [weak self] in self?.showHome() },
             onFullscreen: { [weak self] in self?.window?.toggleFullScreen(nil) }
         ))
         hostingView.frame = container.bounds
@@ -102,14 +114,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         hostingView.layer?.backgroundColor = .clear
         container.addSubview(hostingView)
 
+        let homeHostingView = NSHostingView(rootView: AppHomeView(
+            player: player,
+            recents: recentMedia,
+            onOpen: { [weak self] in self?.presentOpenPanel() },
+            onOpenURL: { [weak self] in self?.presentDirectURL() },
+            onOpenWebDAV: { [weak self] in self?.setBrowserVisible(true) },
+            onOpenRecent: { [weak self] recent in self?.open(recent.url) },
+            onResume: { [weak self] in self?.resumePlayback() }
+        ))
+        homeHostingView.frame = container.bounds
+        homeHostingView.autoresizingMask = [.width, .height]
+        homeHostingView.layer?.backgroundColor = .clear
+        container.addSubview(homeHostingView, positioned: .above, relativeTo: hostingView)
+
         self.window = window
         self.videoView = videoView
         self.appleVideoView = appleVideoView
         self.hostingView = hostingView
+        self.homeHostingView = homeHostingView
         self.metalLayer = layer
         self.surface = surface
         self.player = player
         self.interface = interface
+        homeObserver = recentMedia.$homeRequested
+            .combineLatest(player.$hasMedia)
+            .sink { [weak self] requested, hasMedia in
+                guard let self else { return }
+                self.homeHostingView?.isHidden = !(requested || !hasMedia)
+                if hasMedia, !hadMedia, let pendingRecent {
+                    recentMedia.record(pendingRecent.url)
+                    self.pendingRecent = nil
+                }
+                hadMedia = hasMedia
+                if requested, hasMedia, !player.paused {
+                    player.togglePause()
+                }
+            }
 
         #if DAV_SMOKE
         let browserModel = DAVBrowserModel(
@@ -247,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let window, window.attachedSheet == nil else { return }
         directURLPanel.present(from: window) { [weak self] text in
             guard let resource = MediaResource.direct(text) else { return }
-            self?.player?.openRemote(resource)
+            self?.open(resource.url)
         }
     }
 
@@ -323,12 +364,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func updateBrowserFrame() {
         guard let container = window?.contentView, let browserHostingView else { return }
         let width = browserVisible ? min(400, max(330, container.bounds.width - 300)) : 0
-        hostingView?.frame = NSRect(
+        let contentFrame = NSRect(
             x: 0,
             y: 0,
             width: max(0, container.bounds.width - width),
             height: container.bounds.height
         )
+        hostingView?.frame = contentFrame
+        homeHostingView?.frame = contentFrame
         browserHostingView.frame = NSRect(
             x: container.bounds.width - width,
             y: 0,
@@ -362,11 +405,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             pendingURL = url
             return
         }
+        pendingRecent = RecentMedia(url: url)
+        recentMedia.willOpen()
         if url.isFileURL {
             player.open(url)
         } else if let resource = MediaResource.direct(url.absoluteString) {
             player.openRemote(resource)
         }
+    }
+
+    @objc private func showHome() {
+        recentMedia.showHome()
+        setBrowserVisible(false)
+        if player?.hasMedia == true, player?.paused == false {
+            player?.togglePause()
+        }
+        window?.makeFirstResponder(homeHostingView)
+    }
+
+    private func resumePlayback() {
+        recentMedia.willOpen()
+        if player?.hasMedia == true, player?.paused == true {
+            player?.togglePause()
+        }
+        window?.makeFirstResponder(hostingView)
     }
 
     private func installDirectURLShortcuts() {
@@ -403,8 +465,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         shortcutMonitor = nil
         if let browserObserver { NotificationCenter.default.removeObserver(browserObserver) }
         browserObserver = nil
+        homeObserver?.cancel()
+        homeObserver = nil
         videoView?.onUpdate = nil
         browserHostingView?.removeFromSuperview()
+        homeHostingView?.removeFromSuperview()
         hostingView?.removeFromSuperview()
         appleVideoView?.removeFromSuperview()
         videoView?.removeFromSuperview()
@@ -413,6 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         browserHostingView = nil
         browserModel = nil
         browserReturnFocus = nil
+        homeHostingView = nil
         hostingView = nil
         appleVideoView = nil
         videoView = nil
@@ -439,9 +505,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         mainMenu.addItem(menu(title: "Duvel", menu: appMenu))
 
         let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(item("Open…", action: #selector(presentOpenPanel), key: "o"))
-        fileMenu.addItem(item("Open Direct URL…", action: #selector(presentDirectURL), key: "o", modifiers: [.command, .shift]))
+        fileMenu.addItem(item("Open Movie…", action: #selector(presentOpenPanel), key: "o"))
+        fileMenu.addItem(item("Open URL…", action: #selector(presentDirectURL), key: "o", modifiers: [.command, .shift]))
         fileMenu.addItem(item("WebDAV Browser", action: #selector(toggleBrowser(_:)), key: "o", modifiers: [.control]))
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(item("Home", action: #selector(showHome), key: "h", modifiers: [.command, .shift]))
         fileMenu.addItem(.separator())
         fileMenu.addItem(windowItem("Close Window", action: #selector(NSWindow.performClose(_:)), key: "w"))
         mainMenu.addItem(menu(title: "File", menu: fileMenu))

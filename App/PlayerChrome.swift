@@ -67,7 +67,11 @@ final class InterfaceState: ObservableObject {
 
 private enum ChromeFocus: Hashable {
     case mute, volume, skipBack, playPause, skipForward
-    case dynamicRange, fullscreen, more, openFile, openURL, webDAV
+    case audio, subtitles, dynamicRange, fullscreen, more
+}
+
+private enum TrackMenuKind {
+    case audio, subtitles
 }
 
 struct PlayerChrome: View {
@@ -75,6 +79,8 @@ struct PlayerChrome: View {
     @ObservedObject var player: Player
     let onOpen: () -> Void
     let onOpenDirect: () -> Void
+    let onOpenDroppedURL: (URL) -> Void
+    let onHome: () -> Void
     let onFullscreen: () -> Void
 
     @State private var scrubbing = false
@@ -87,62 +93,16 @@ struct PlayerChrome: View {
     var body: some View {
         GeometryReader { geometry in
             VStack {
-                if model.showingDiagnostics {
-                    HStack {
-                        Spacer()
-                        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                            ScrollView {
-                                Text(model.diagnostics)
-                                    .font(.system(size: 11, weight: .regular, design: .monospaced))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .frame(maxWidth: 520, maxHeight: 280)
-                            .padding(14)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                            .padding(18)
-                        }
-                    }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
+                diagnosticsOverlay
 
                 Spacer()
 
-                if let error = player.error {
-                    Text(error)
-                        .font(.callout)
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(12)
-                        .background(.red.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
-                        .padding(.bottom, 12)
-                }
+                errorOverlay
 
-                VStack(spacing: 8) {
-                    if player.hasMedia {
-                        PlaybackTimeline(player: player, scrubbing: $scrubbing)
-                            .frame(maxWidth: .infinity)
-                    }
-                    controlRow(compact: geometry.size.width < 680, narrow: geometry.size.width < 430)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(.black.opacity(0.48))
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(.white.opacity(0.12), lineWidth: 1)
-                }
-                .environment(\.colorScheme, .dark)
-                .frame(maxWidth: 650)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 18)
-                .opacity(chromeVisible ? 1 : 0)
-                .allowsHitTesting(chromeVisible)
-                .accessibilityHidden(!chromeVisible)
+                controlsOverlay(width: geometry.size.width)
+                    .opacity(chromeVisible ? 1 : 0)
+                    .allowsHitTesting(chromeVisible)
+                    .accessibilityHidden(!chromeVisible)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -177,11 +137,7 @@ struct PlayerChrome: View {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
                     Task { @MainActor in
-                        if url.isFileURL {
-                            player.open(url)
-                        } else if let resource = MediaResource.direct(url.absoluteString) {
-                            player.openRemote(resource)
-                        }
+                        onOpenDroppedURL(url)
                     }
                 }
                 return true
@@ -190,11 +146,72 @@ struct PlayerChrome: View {
                 guard let text else { return }
                 Task { @MainActor in
                     if let resource = MediaResource.direct(text) {
-                        player.openRemote(resource)
+                        onOpenDroppedURL(resource.url)
                     }
                 }
             }
             return true
+        }
+    }
+
+    @ViewBuilder
+    private var diagnosticsOverlay: some View {
+        if model.showingDiagnostics {
+            HStack {
+                Spacer()
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    ScrollView {
+                        Text(model.diagnostics)
+                            .font(.system(size: 11, weight: .regular, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: 520, maxHeight: 280)
+                    .padding(14)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(18)
+                }
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder
+    private var errorOverlay: some View {
+        if let error = player.error {
+            Text(error)
+                .font(.callout)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(12)
+                .background(.red.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.bottom, 12)
+        }
+    }
+
+    @ViewBuilder
+    private func controlsOverlay(width: Double) -> some View {
+        if player.hasMedia {
+            VStack(spacing: 8) {
+                PlaybackTimeline(player: player, scrubbing: $scrubbing)
+                    .frame(maxWidth: .infinity)
+                controlRow(compact: width < 680, narrow: width < 430)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.black.opacity(0.48))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(.white.opacity(0.12), lineWidth: 1)
+            }
+            .environment(\.colorScheme, .dark)
+            .frame(maxWidth: 650)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 18)
         }
     }
 
@@ -227,38 +244,35 @@ struct PlayerChrome: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if player.hasMedia {
-                HStack(spacing: 12) {
-                    chromeButton("Back 5 seconds", systemImage: "gobackward.5", identifier: "duvel.skipBack", focus: .skipBack) {
-                        player.seek(-5)
-                    }
-                    Button {
-                        revealChrome()
-                        player.togglePause()
-                    } label: {
-                        Image(systemName: player.paused ? "play.fill" : "pause.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                            .frame(width: 38, height: 34)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(ChromeButtonStyle())
-                    .focused($focus, equals: .playPause)
-                    .accessibilityLabel(player.paused ? "Play" : "Pause")
-                    .accessibilityIdentifier("duvel.playPause")
-                    .help(player.paused ? "Play" : "Pause")
-                    chromeButton("Forward 5 seconds", systemImage: "goforward.5", identifier: "duvel.skipForward", focus: .skipForward) {
-                        player.seek(5)
-                    }
+            HStack(spacing: 12) {
+                chromeButton("Back 5 seconds", systemImage: "gobackward.5", identifier: "duvel.skipBack", focus: .skipBack) {
+                    player.seek(-5)
                 }
-            } else {
-                HStack(spacing: 8) {
-                    sourceButton("Open Movie", systemImage: "folder", focus: .openFile, iconOnly: narrow, action: onOpen)
-                    sourceButton("Open URL", systemImage: "link", focus: .openURL, iconOnly: narrow, action: onOpenDirect)
-                    sourceButton("WebDAV Browser", systemImage: "network", focus: .webDAV, iconOnly: narrow, action: toggleWebDAVBrowser)
+                Button {
+                    revealChrome()
+                    player.togglePause()
+                } label: {
+                    Image(systemName: player.paused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .frame(width: 38, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(ChromeButtonStyle())
+                .focused($focus, equals: .playPause)
+                .accessibilityLabel(player.paused ? "Play" : "Pause")
+                .accessibilityIdentifier("duvel.playPause")
+                .help(player.paused ? "Play" : "Pause")
+                chromeButton("Forward 5 seconds", systemImage: "goforward.5", identifier: "duvel.skipForward", focus: .skipForward) {
+                    player.seek(5)
                 }
             }
 
             HStack(spacing: 5) {
+                if !player.audioTracks.isEmpty {
+                    trackMenu(.audio, compact: compact)
+                }
+                trackMenu(.subtitles, compact: compact)
+
                 Menu {
                     ForEach(PictureMode.allCases, id: \.self) { mode in
                         Button {
@@ -298,6 +312,7 @@ struct PlayerChrome: View {
 
                     Menu {
                         Section("Open") {
+                            Button("Home", systemImage: "house", action: onHome)
                             Button("Open Movie…", action: onOpen)
                             Button("Open Direct URL…", action: onOpenDirect)
                             Button("WebDAV Browser…", systemImage: "network", action: toggleWebDAVBrowser)
@@ -355,48 +370,61 @@ struct PlayerChrome: View {
         .help(label)
     }
 
-    private func sourceButton(
-        _ label: String,
-        systemImage: String,
-        focus focusValue: ChromeFocus,
-        iconOnly: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            revealChrome()
-            action()
+    private func trackMenu(_ kind: TrackMenuKind, compact: Bool) -> some View {
+        let tracks = kind == .audio ? player.audioTracks : player.subtitleTracks
+        let selectedID = kind == .audio ? player.selectedAudioID : player.selectedSubtitleID
+        let fallback = kind == .audio ? "Audio" : "Off"
+        let value = tracks.first(where: { $0.id == selectedID })?.title ?? fallback
+
+        return Menu {
+            if kind == .subtitles {
+                Button {
+                    revealChrome()
+                    player.selectSubtitle(nil)
+                } label: {
+                    trackChoiceLabel("Off", selected: selectedID == nil)
+                }
+                if !tracks.isEmpty { Divider() }
+            }
+            ForEach(tracks, id: \.id) { track in
+                Button {
+                    revealChrome()
+                    switch kind {
+                    case .audio: player.selectAudio(track.id)
+                    case .subtitles: player.selectSubtitle(track.id)
+                    }
+                } label: {
+                    trackChoiceLabel(track.title, selected: selectedID == track.id)
+                }
+            }
         } label: {
-            sourceLabel(label, systemImage: systemImage, iconOnly: iconOnly)
-                .font(.system(size: 12, weight: .medium))
-                .frame(minWidth: iconOnly ? 30 : nil, minHeight: 30)
-                .padding(.horizontal, iconOnly ? 0 : 10)
-                .padding(.vertical, iconOnly ? 0 : 7)
-                .background(.white.opacity(0.1), in: Capsule())
+            HStack(spacing: 5) {
+                Image(systemName: kind == .audio ? "waveform" : "captions.bubble")
+                if !compact {
+                    Text(value)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 64, alignment: .leading)
+                }
+            }
+            .font(.system(size: 12, weight: .medium))
+            .frame(minWidth: 28, minHeight: 28)
         }
-        .buttonStyle(.plain)
-        .focused($focus, equals: focusValue)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(identifier(for: focusValue))
-        .help(label)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .focused($focus, equals: kind == .audio ? ChromeFocus.audio : .subtitles)
+        .accessibilityLabel(kind == .audio ? "Audio track" : "Subtitle track")
+        .accessibilityValue(value)
+        .accessibilityIdentifier(kind == .audio ? "duvel.audio" : "duvel.subtitles")
+        .help(kind == .audio ? "Audio track" : "Subtitle track")
     }
 
-    @ViewBuilder
-    private func sourceLabel(_ label: String, systemImage: String, iconOnly: Bool) -> some View {
-        if iconOnly {
-            Label(label, systemImage: systemImage)
-                .labelStyle(.iconOnly)
-        } else {
-            Label(label, systemImage: systemImage)
-                .labelStyle(.titleAndIcon)
-        }
-    }
-
-    private func identifier(for focus: ChromeFocus) -> String {
-        switch focus {
-        case .openFile: return "duvel.openFile"
-        case .openURL: return "duvel.openURL"
-        case .webDAV: return "duvel.webDAV"
-        default: return "duvel.source"
+    private func trackChoiceLabel(_ title: String, selected: Bool) -> some View {
+        HStack {
+            Text(title)
+            Spacer(minLength: 12)
+            if selected { Image(systemName: "checkmark") }
         }
     }
 

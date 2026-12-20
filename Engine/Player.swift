@@ -5,6 +5,11 @@ enum PictureMode: String, CaseIterable {
     case sdr, hdr10, dolbyVision, automatic, apple
 }
 
+struct PlaybackTrack: Identifiable, Equatable, Sendable {
+    let id: Int
+    let title: String
+}
+
 private enum CoreUpdate {
     case diagnostics(String)
     case position(Double)
@@ -16,6 +21,7 @@ private enum CoreUpdate {
     case bufferedUntil(Double?)
     case volume(Double)
     case muted(Bool)
+    case tracks(URL, [PlaybackTrack], [PlaybackTrack], Int?, Int?)
     case endOfFile(UInt64)
     case error(String?)
     case shutdown
@@ -30,6 +36,7 @@ private enum CoreEvent {
     case pause(Bool?)
     case buffering
     case transport
+    case tracks
     case endOfFile
     case commandReply(UInt64, Int32)
     case shutdown
@@ -65,7 +72,13 @@ private final class EngineCore: @unchecked Sendable {
     private var nextRequestID: UInt64 = 1
     private var loadRequests: [UInt64: UInt64] = [:]
     private var currentURL: URL?
+    private var sourceURL: URL?
     private var currentRemote = false
+    private var audioTracks: [PlaybackTrack] = []
+    private var subtitleTracks: [PlaybackTrack] = []
+    private var selectedAudioID: Int?
+    private var selectedSubtitleID: Int?
+    private var appleTrackDefaults = false
     private var activeEntry: Int64?
     private var staleEntries: Set<Int64> = []
     private var mode: PictureMode = .automatic
@@ -89,6 +102,36 @@ private final class EngineCore: @unchecked Sendable {
 
     func open(_ url: URL) {
         queue.async { self.load(url) }
+    }
+
+    func selectAudio(_ id: Int) {
+        queue.async {
+            guard let handle = self.handle, self.hasActiveFile,
+                  self.audioTracks.contains(where: { $0.id == id }) else { return }
+            let status = self.setProperty(handle, "aid", String(id))
+            guard status >= 0 else {
+                self.update(.error("Unable to select the audio track: \(self.errorDescription(status))."))
+                return
+            }
+            self.selectedAudioID = id
+            self.publishTracks()
+        }
+    }
+
+    func selectSubtitle(_ id: Int?) {
+        queue.async {
+            guard let handle = self.handle, self.hasActiveFile else { return }
+            if let id {
+                guard self.subtitleTracks.contains(where: { $0.id == id }) else { return }
+            }
+            let status = self.setProperty(handle, "sid", id.map(String.init) ?? "no")
+            guard status >= 0 else {
+                self.update(.error("Unable to select the subtitle track: \(self.errorDescription(status))."))
+                return
+            }
+            self.selectedSubtitleID = id
+            self.publishTracks()
+        }
     }
 
     private var remoteRequest: UInt64 = 0
@@ -166,6 +209,7 @@ private final class EngineCore: @unchecked Sendable {
                 // its clock or EOF pause state for the new native timeline.
                 self.setProperty(handle, "pause", true)
                 self.load(url, initiallyPaused: true)
+                self.appleTrackDefaults = true
                 self.refreshDiagnostics()
                 completion(CoreHandoff(position: 0, paused: false))
                 return
@@ -181,6 +225,13 @@ private final class EngineCore: @unchecked Sendable {
             self.setProperty(handle, "pause", true)
             self.pauseIntent = true
             self.paused = true
+            // The native reader always uses the default audio and no subtitles.
+            // Reset the dormant mpv instance as well so its published selection
+            // describes what the Apple renderer is actually playing.
+            self.setProperty(handle, "aid", "auto")
+            self.setProperty(handle, "sid", "no")
+            self.appleTrackDefaults = true
+            self.refreshTracks(nativeDefaults: true)
             self.refreshDiagnostics()
             completion(CoreHandoff(position: max(0, position), paused: wasPaused))
         }
@@ -190,6 +241,7 @@ private final class EngineCore: @unchecked Sendable {
         queue.async {
             guard !self.shuttingDown, let handle = self.handle else { return }
             self.mode = mode
+            self.appleTrackDefaults = false
             self.preferInitialDV = false
             self.applyMode(force: true)
             self.setProperty(handle, "pause", true)
@@ -333,6 +385,9 @@ private final class EngineCore: @unchecked Sendable {
         observe(handle, "demuxer-cache-duration", MPV_FORMAT_DOUBLE)
         observe(handle, "volume", MPV_FORMAT_DOUBLE)
         observe(handle, "mute", MPV_FORMAT_FLAG)
+        observe(handle, "track-list", MPV_FORMAT_NONE)
+        observe(handle, "aid", MPV_FORMAT_NONE)
+        observe(handle, "sid", MPV_FORMAT_NONE)
         applyMode()
         refreshDiagnostics()
         let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -363,12 +418,19 @@ private final class EngineCore: @unchecked Sendable {
         let requestGeneration = generation
         currentRemote = remoteResource != nil
         currentURL = currentRemote ? target : target.standardizedFileURL
+        sourceURL = remoteResource?.url ?? currentURL
         activeEntry = nil
         staleEntries.removeAll()
         hasActiveFile = false
         reportedEndOfFile = false
         pendingAppleRestore = nil
         lastAppleHandoff = nil
+        audioTracks = []
+        subtitleTracks = []
+        selectedAudioID = nil
+        selectedSubtitleID = nil
+        appleTrackDefaults = false
+        publishTracks()
         mode = .automatic
         preferInitialDV = true
         pauseIntent = initiallyPaused
@@ -382,6 +444,8 @@ private final class EngineCore: @unchecked Sendable {
         update(.position(0))
         update(.error(nil))
         setProperty(handle, "pause", initiallyPaused)
+        setProperty(handle, "aid", "auto")
+        setProperty(handle, "sid", "no")
         resetPicture(handle)
 
         let externalOptions = currentRemote
@@ -601,6 +665,8 @@ private final class EngineCore: @unchecked Sendable {
             return .transport
         case "video-frame-info/pts":
             return .presentation
+        case "track-list", "aid", "sid":
+            return .tracks
         default:
             return nil
         }
@@ -647,6 +713,7 @@ private final class EngineCore: @unchecked Sendable {
             update(.error(nil))
             applyMode(force: true)
             updatePresentationObservation(handle)
+            refreshTracks(nativeDefaults: appleTrackDefaults)
             if let pending = pendingAppleRestore {
                 pendingAppleRestore = nil
                 _ = seekAbsolute(handle, pending.position)
@@ -660,6 +727,7 @@ private final class EngineCore: @unchecked Sendable {
             lastAppleHandoff = nil
             applyMode(force: true)
             updatePresentationObservation(handle)
+            refreshTracks(nativeDefaults: appleTrackDefaults)
             refreshDiagnostics()
         case .presentation:
             guard !shuttingDown, isCurrentFile() else { return }
@@ -671,6 +739,9 @@ private final class EngineCore: @unchecked Sendable {
             refreshDiagnostics()
         case .buffering, .transport:
             refreshDiagnostics()
+        case .tracks:
+            guard !shuttingDown, hasActiveFile, isCurrentFile() else { return }
+            refreshTracks(nativeDefaults: appleTrackDefaults)
         case .endOfFile:
             guard !shuttingDown, hasActiveFile, isCurrentFile(), !reportedEndOfFile,
                   currentRemote, let handle, boolean(handle, "eof-reached") == true else { return }
@@ -738,6 +809,78 @@ private final class EngineCore: @unchecked Sendable {
             "buffer=\(buffer),caching:\(caching)",
             "time=\(position)/\(duration) | pts=\(videoPTS) | demuxer-start=\(demuxerStart)"
         ].joined(separator: " | ")))
+    }
+
+    private func refreshTracks(nativeDefaults: Bool = false) {
+        guard let handle, let discovered = readTracks(handle) else { return }
+        audioTracks = discovered.audio
+        subtitleTracks = discovered.subtitles
+        if nativeDefaults {
+            selectedAudioID = discovered.defaultAudioID ?? discovered.audio.first?.id
+            selectedSubtitleID = nil
+        } else {
+            selectedAudioID = integer(handle, "current-tracks/audio/id").flatMap { Int(exactly: $0) }
+            selectedSubtitleID = integer(handle, "current-tracks/sub/id").flatMap { Int(exactly: $0) }
+        }
+        publishTracks()
+    }
+
+    private func publishTracks() {
+        guard let sourceURL else { return }
+        update(.tracks(sourceURL, audioTracks, subtitleTracks, selectedAudioID, selectedSubtitleID))
+    }
+
+    private func readTracks(_ handle: OpaquePointer) -> (
+        audio: [PlaybackTrack], subtitles: [PlaybackTrack], defaultAudioID: Int?
+    )? {
+        var root = mpv_node()
+        let status = "track-list".withCString {
+            mpv_get_property(handle, $0, MPV_FORMAT_NODE, &root)
+        }
+        guard status >= 0 else { return nil }
+        defer { mpv_free_node_contents(&root) }
+        guard root.format == MPV_FORMAT_NODE_ARRAY, let list = root.u.list else { return nil }
+        var audio: [PlaybackTrack] = []
+        var subtitles: [PlaybackTrack] = []
+        var defaultAudioID: Int?
+        for index in 0..<max(0, Int(list.pointee.num)) {
+            guard let item = list.pointee.values?[index], item.format == MPV_FORMAT_NODE_MAP,
+                  let fields = item.u.list,
+                  let idNode = trackField(fields, named: "id"), idNode.pointee.format == MPV_FORMAT_INT64,
+                  let id = Int(exactly: idNode.pointee.u.int64),
+                  let typeNode = trackField(fields, named: "type"), typeNode.pointee.format == MPV_FORMAT_STRING,
+                  let typePointer = typeNode.pointee.u.string else { continue }
+            let kind = String(cString: typePointer)
+            guard kind == "audio" || kind == "sub" else { continue }
+            let title = trackString(fields, named: "title").flatMap { $0.isEmpty ? nil : $0 }
+                ?? trackString(fields, named: "lang").flatMap { $0.isEmpty ? nil : $0 }
+                ?? "\(kind == "audio" ? "Audio" : "Subtitle") \(id)"
+            let track = PlaybackTrack(id: id, title: title)
+            if kind == "audio" {
+                audio.append(track)
+                if let defaultNode = trackField(fields, named: "default"),
+                   defaultNode.pointee.format == MPV_FORMAT_FLAG, defaultNode.pointee.u.flag != 0 {
+                    defaultAudioID = id
+                }
+            } else {
+                subtitles.append(track)
+            }
+        }
+        return (audio, subtitles, defaultAudioID)
+    }
+
+    private func trackField(_ fields: UnsafePointer<mpv_node_list>, named name: String) -> UnsafeMutablePointer<mpv_node>? {
+        for index in 0..<max(0, Int(fields.pointee.num)) {
+            guard let key = fields.pointee.keys?[index], String(cString: key) == name else { continue }
+            return fields.pointee.values?.advanced(by: index)
+        }
+        return nil
+    }
+
+    private func trackString(_ fields: UnsafePointer<mpv_node_list>, named name: String) -> String? {
+        guard let node = trackField(fields, named: name), node.pointee.format == MPV_FORMAT_STRING,
+              let value = node.pointee.u.string else { return nil }
+        return String(cString: value)
     }
 
     private func observedPosition(_ handle: OpaquePointer) -> Double? {
@@ -864,6 +1007,10 @@ final class Player: ObservableObject {
     @Published private(set) var bufferedUntil: Double?
     @Published private(set) var volume = 1.0
     @Published private(set) var muted = false
+    @Published private(set) var audioTracks: [PlaybackTrack] = []
+    @Published private(set) var subtitleTracks: [PlaybackTrack] = []
+    @Published private(set) var selectedAudioID: Int?
+    @Published private(set) var selectedSubtitleID: Int?
     @Published private(set) var error: String?
     @Published private(set) var mode: PictureMode = .automatic
     @Published private(set) var appleActive = false
@@ -1034,6 +1181,41 @@ final class Player: ObservableObject {
         core.toggleHardware()
     }
 
+    func selectAudio(_ id: Int) {
+        guard !engineStopped, audioTracks.contains(where: { $0.id == id }) else { return }
+        if pendingAppleRequest || (appleActive || activatingApple) && selectedAudioID != id {
+            leaveAppleForTrackSelection()
+        }
+        selectedAudioID = id
+        core.selectAudio(id)
+    }
+
+    func selectSubtitle(_ id: Int?) {
+        guard !engineStopped else { return }
+        if let id {
+            guard subtitleTracks.contains(where: { $0.id == id }) else { return }
+        }
+        if (appleActive || activatingApple || pendingAppleRequest), id != nil {
+            leaveAppleForTrackSelection()
+        }
+        selectedSubtitleID = id
+        core.selectSubtitle(id)
+    }
+
+    private func leaveAppleForTrackSelection() {
+        let target = appleActive
+            ? apple.position
+            : max(0, (appleSnapshot?.position ?? position) + pendingAppleOffset)
+        let targetPause = appleActive ? apple.paused : (pendingApplePause ?? paused)
+        generation &+= 1
+        pendingAppleRequest = false
+        stopApple()
+        mode = appleFallback == .apple ? .automatic : appleFallback
+        clearFallbackWarning()
+        error = nil
+        core.restoreFromApple(target, paused: targetPause, mode: mode)
+    }
+
     func select(_ mode: PictureMode) {
         guard !engineStopped else { return }
         if mode == .apple {
@@ -1172,6 +1354,7 @@ final class Player: ObservableObject {
                 self.pendingAppleOffset = 0
                 self.position = start
                 self.paused = startPaused
+                self.apple.layer.isHidden = false
                 self.apple.open(url, at: start, paused: startPaused, onReady: { [weak self] in
                     guard let self, !self.engineStopped, request == self.generation,
                           self.activatingApple else { return }
@@ -1242,6 +1425,10 @@ final class Player: ObservableObject {
         hasMedia = false
         buffering = false
         bufferedUntil = nil
+        audioTracks = []
+        subtitleTracks = []
+        selectedAudioID = nil
+        selectedSubtitleID = nil
     }
 
     private func showFallbackWarning(_ message: String) {
@@ -1296,6 +1483,12 @@ final class Player: ObservableObject {
             if volume != value { volume = value }
         case .muted(let value):
             if muted != value { muted = value }
+        case .tracks(let url, let audio, let subtitles, let audioID, let subtitleID):
+            guard currentURL == url else { return }
+            audioTracks = audio
+            subtitleTracks = subtitles
+            selectedAudioID = audioID
+            selectedSubtitleID = subtitleID
         case .endOfFile(let request):
             guard currentRemote, generation == request, remoteQueue.count > 1 else { return }
             remoteQueue.removeFirst()

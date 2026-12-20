@@ -3,6 +3,8 @@ import Metal
 import QuartzCore
 
 final class DuvelMetalLayer: CAMetalLayer {
+    private var previousColorspace: CGColorSpace?
+
     #if SMOKE
     private var handlersRemaining = 5
     #endif
@@ -14,6 +16,31 @@ final class DuvelMetalLayer: CAMetalLayer {
             guard newValue.width > 1, newValue.height > 1 else { return }
             super.drawableSize = newValue
         }
+    }
+
+    override var colorspace: CGColorSpace? {
+        didSet {
+            if colorspace != previousColorspace { flushColorChange() }
+            previousColorspace = colorspace
+        }
+    }
+
+    override var edrMetadata: CAEDRMetadata? {
+        didSet {
+            if edrMetadata != oldValue { flushColorChange() }
+        }
+    }
+
+    override var wantsExtendedDynamicRangeContent: Bool {
+        didSet {
+            if wantsExtendedDynamicRangeContent != oldValue { flushColorChange() }
+        }
+    }
+
+    private func flushColorChange() {
+        // MoltenVK updates color state on mpv's render thread, which has no
+        // Cocoa run loop to commit its implicit Core Animation transaction.
+        if !Thread.isMainThread { CATransaction.flush() }
     }
 
     #if SMOKE
@@ -44,6 +71,16 @@ final class AppleVideoView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateLayerGeometry()
+    }
+
+    override func setBoundsSize(_ newSize: NSSize) {
+        super.setBoundsSize(newSize)
+        updateLayerGeometry()
     }
 
     override func layout() {
@@ -88,18 +125,39 @@ final class MetalVideoView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateLayerGeometry()
+    }
+
+    override func setBoundsSize(_ newSize: NSSize) {
+        super.setBoundsSize(newSize)
+        updateLayerGeometry()
+    }
+
     override func layout() {
         super.layout()
-        onUpdate?()
+        updateLayerGeometry()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        onUpdate?()
+        updateLayerGeometry()
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        updateLayerGeometry()
+    }
+
+    private func updateLayerGeometry() {
+        let backingBounds = convertToBacking(bounds)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.frame = bounds
+        metalLayer.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+        metalLayer.drawableSize = backingBounds.size
+        CATransaction.commit()
         onUpdate?()
     }
 

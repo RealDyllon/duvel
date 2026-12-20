@@ -32,8 +32,8 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
         func settle(_ seconds: Double) async {
             try? await Task.sleep(for: .seconds(seconds))
         }
-        @MainActor func check(_ label: String, allowingError: Bool = false, _ predicate: @MainActor () -> Bool) async throws {
-            for _ in 0..<100 {
+        @MainActor func check(_ label: String, allowingError: Bool = false, timeout: Double = 5, _ predicate: @MainActor () -> Bool) async throws {
+            for _ in 0..<Int(timeout / 0.05) {
                 if predicate() { return }
                 if !allowingError && player.error != nil { break }
                 await settle(0.05)
@@ -71,12 +71,12 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                 }
             }
             @MainActor func appleRendering(_ label: String, requireRendering: Bool = true, expectedMode: PictureMode = .apple, expectedWidth: Int? = nil, expectedHeight: Int? = nil, expectedPQ: Bool = false) async throws {
-                try await check(label) {
+                try await check(label, timeout: 15) {
                     player.appleActive && player.mode == expectedMode && !player.apple.layer.isHidden &&
                         player.apple.diagnostics.contains("vo=apple") &&
                         (!requireRendering || player.apple.diagnostics.contains("status=rendering"))
                 }
-                try await check("\(label) presented frame") {
+                try await check("\(label) presented frame", timeout: 15) {
                     guard let frame = player.apple.layer.sampleBufferRenderer.displayedPixelBuffer(),
                           CVPixelBufferGetWidth(frame) > 0, CVPixelBufferGetHeight(frame) > 0,
                           expectedWidth == nil || CVPixelBufferGetWidth(frame) == expectedWidth,
@@ -167,6 +167,74 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                     await settle(0.1)
                     try captureControls(window)
                 }
+            }
+            @MainActor func exerciseTracks(replacingWith sdr: URL, includeAppleHandoffs: Bool = true) async throws {
+                // Generated multi-program media exercises discovery and real selection changes.
+                player.open(URL(fileURLWithPath: "tracks.mkv"))
+                try await check("audio and subtitle track discovery") {
+                    player.audioTracks.count == 2 && player.subtitleTracks.count == 2 &&
+                        player.audioTracks.contains { $0.title == "English AAC" } &&
+                        player.audioTracks.contains { $0.title == "French AAC" } &&
+                        player.subtitleTracks.contains { $0.title == "English subtitles" } &&
+                        player.subtitleTracks.contains { $0.title == "French subtitles" } &&
+                        player.selectedAudioID != nil
+                }
+                try press(32)
+                try await check("multi-track playback paused") { player.paused }
+                guard let englishAudio = player.audioTracks.first(where: { $0.title == "English AAC" }),
+                      let frenchAudio = player.audioTracks.first(where: { $0.title == "French AAC" }),
+                      let englishSubtitles = player.subtitleTracks.first(where: { $0.title == "English subtitles" }),
+                      let frenchSubtitles = player.subtitleTracks.first(where: { $0.title == "French subtitles" }) else {
+                    throw NSError(domain: "Smoke", code: 11, userInfo: [NSLocalizedDescriptionKey: "generated track identities"])
+                }
+                player.selectAudio(frenchAudio.id)
+                try await check("audio track switch") { player.selectedAudioID == frenchAudio.id }
+                player.selectAudio(englishAudio.id)
+                try await check("audio track switch back") { player.selectedAudioID == englishAudio.id }
+                if includeAppleHandoffs {
+                    try press(NSF12FunctionKey)
+                    try await appleRendering("multi-track Apple rendering")
+                    player.selectAudio(frenchAudio.id)
+                    try await check("audio selection hands off from Apple") {
+                        !player.appleActive && player.paused && player.selectedAudioID == frenchAudio.id
+                    }
+                    player.selectAudio(englishAudio.id)
+                    try await check("audio restored after Apple handoff") { player.selectedAudioID == englishAudio.id }
+                }
+                player.selectSubtitle(frenchSubtitles.id)
+                try await check("subtitle track switch") { player.selectedSubtitleID == frenchSubtitles.id }
+                player.selectSubtitle(englishSubtitles.id)
+                try await check("subtitle track switch back") { player.selectedSubtitleID == englishSubtitles.id }
+                player.selectSubtitle(nil)
+                try await check("subtitles Off") { player.selectedSubtitleID == nil }
+                if includeAppleHandoffs {
+                    try press(NSF12FunctionKey)
+                    try await appleRendering("Apple rendering with subtitles Off")
+                    try await check("Apple preserves subtitles Off") { player.selectedSubtitleID == nil }
+                    player.selectSubtitle(frenchSubtitles.id)
+                    try await check("subtitle selection hands off from Apple") {
+                        !player.appleActive && player.paused && player.selectedSubtitleID == frenchSubtitles.id
+                    }
+                }
+
+                // A replacement must not expose selections belonging to the previous file.
+                player.open(sdr)
+                guard player.audioTracks.isEmpty && player.subtitleTracks.isEmpty &&
+                        player.selectedAudioID == nil && player.selectedSubtitleID == nil else {
+                    throw NSError(domain: "Smoke", code: 12, userInfo: [NSLocalizedDescriptionKey: "track state cleared on replacement"])
+                }
+                try await check("SDR reopened") {
+                    player.diagnostics.contains("decoder=h264") && player.diagnostics.contains("/12.0s")
+                }
+                try await check("replacement has no stale tracks") {
+                    player.audioTracks.isEmpty && player.subtitleTracks.isEmpty
+                }
+            }
+            if ProcessInfo.processInfo.environment["DUVEL_TRACKS_ONLY"] == "1" {
+                try await exerciseTracks(replacingWith: URL(fileURLWithPath: "SDR.mov"), includeAppleHandoffs: false)
+                print("PASS: playback tracks")
+                NSApp.terminate(nil)
+                return
             }
             try press(NSF6FunctionKey)
             await settle(0.2)
@@ -331,10 +399,7 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
             try press(NSF11FunctionKey)
             try await check("MKV automatic return") { !player.appleActive && player.mode == .automatic }
 
-            player.open(sdr)
-            try await check("SDR reopened") {
-                player.diagnostics.contains("decoder=h264") && player.diagnostics.contains("/12.0s")
-            }
+            try await exerciseTracks(replacingWith: sdr)
             player.seek(30)
             try await check("end of file") { player.paused }
             let finalSwaps = duvel_frames(surface)

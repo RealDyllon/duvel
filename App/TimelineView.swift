@@ -242,8 +242,10 @@ private final class PlaybackSliderCell: NSSliderCell {
     override func drawKnob(_ knobRect: NSRect) {
         NSColor.white.withAlphaComponent(0.95).setFill()
         let radius: CGFloat = hovering || tracking ? 5 : 4
-        let y = controlView?.bounds.midY ?? knobRect.midY
-        NSBezierPath(ovalIn: NSRect(x: knobRect.midX - radius, y: y - radius,
+        let bounds = controlView?.bounds ?? knobRect
+        let progress = maxValue > minValue ? CGFloat((doubleValue - minValue) / (maxValue - minValue)) : 0
+        let x = bounds.minX + bounds.width * min(max(progress, 0), 1)
+        NSBezierPath(ovalIn: NSRect(x: x - radius, y: bounds.midY - radius,
                                     width: radius * 2, height: radius * 2)).fill()
     }
 }
