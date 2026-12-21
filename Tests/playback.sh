@@ -9,7 +9,7 @@ ffmpeg -nostdin -loglevel error -y -f lavfi -i 'testsrc2=size=3840x2160:rate=24,
 ffmpeg -nostdin -loglevel error -y -stream_loop 9 -i "$root/pattern.mov" -c copy \
     -bsf:v hevc_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9 \
     -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc -movflags +write_colr "$root/PQ test.mov"
-ffmpeg -nostdin -loglevel error -y -i "$root/PQ test.mov" -c copy "$root/rebuffer.mkv"
+ffmpeg -nostdin -loglevel error -y -stream_loop 1 -i "$root/PQ test.mov" -c copy "$root/rebuffer.mkv"
 ffmpeg -nostdin -loglevel error -y -f lavfi -i 'smptebars=size=1280x720:rate=24' \
     -t 12 -c:v h264_videotoolbox -colorspace bt709 -color_trc bt709 -color_primaries bt709 "$root/SDR.mov"
 ffmpeg -nostdin -loglevel error -y -f lavfi -i 'testsrc2=size=320x180:rate=24' \
@@ -26,10 +26,11 @@ ffmpeg -nostdin -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=24" 
     -i "$root/english.srt" -i "$root/french.srt" \
     -t 8 -map 0:v:0 -map 1:a:0 -map 2:a:0 -map 3:s:0 -map 4:s:0 \
     -c:v h264_videotoolbox -b:v 6M -c:a aac -b:a 64k -c:s srt -shortest \
+    -disposition:a:0 hearing_impaired -disposition:a:1 0 \
     -metadata:s:a:0 language=eng -metadata:s:a:0 title='English AAC' \
     -metadata:s:a:1 language=fra -metadata:s:a:1 title='French AAC' \
     -metadata:s:s:0 language=eng -metadata:s:s:0 title='English subtitles' \
-    -metadata:s:s:1 language=fra -metadata:s:s:1 title='French subtitles' "$root/tracks.mkv"
+    -metadata:s:s:1 language=fre -metadata:s:s:1 title='French subtitles' "$root/tracks.mkv"
 ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,profile,width,height,pix_fmt,color_transfer,color_primaries "$root/PQ test.mov"
 ffprobe -v error -show_entries stream=codec_type,codec_name "$root/local test.mkv"
 ffprobe -v error -show_entries stream=index,codec_type:stream_tags=language,title "$root/tracks.mkv"

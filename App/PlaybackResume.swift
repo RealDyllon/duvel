@@ -13,7 +13,6 @@ final class PlaybackResumeModel {
         var recorded = false
         var restorePosition: Double?
         var restoreRequested = false
-        var restoreRequestedAt: Date?
         var restoreSettled = false
         var lastSave = Date.distantPast
     }
@@ -109,7 +108,6 @@ final class PlaybackResumeModel {
               current.duration.isFinite, current.duration > 0 else { return }
 
         current.restoreRequested = true
-        current.restoreRequestedAt = .now
         let endMargin = max(RecentMedia.minimumResumePosition, min(60, current.duration * 0.05))
         guard target >= RecentMedia.minimumResumePosition,
               target < current.duration - endMargin else {
@@ -131,10 +129,9 @@ final class PlaybackResumeModel {
         if let target = current.restorePosition, !current.restoreSettled {
             guard current.restoreRequested else { return }
             let reachedTarget = abs(current.position - target) <= 2 || current.position > target
-            let restoreTimedOut = current.restoreRequestedAt.map {
-                Date.now.timeIntervalSince($0) >= 2
-            } ?? true
-            guard reachedTarget || restoreTimedOut else { return }
+            // A slow or failed seek must leave the saved resume point untouched.
+            // Explicit user seeks settle the restore in userSeeked() instead.
+            guard reachedTarget else { return }
             current.restoreSettled = true
         }
 

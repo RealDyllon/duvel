@@ -12,7 +12,9 @@ final class DuvelMetalLayer: CAMetalLayer {
     override var drawableSize: CGSize {
         get { super.drawableSize }
         set {
-            // AppKit proposes transient 0x0 and 1x1 sizes while attaching/resizing.
+            // AppKit can resize the view while MoltenVK is acquiring a drawable.
+            // Only the render thread may change the swapchain's pixel size.
+            guard !Thread.isMainThread else { return }
             guard newValue.width > 1, newValue.height > 1 else { return }
             super.drawableSize = newValue
         }
@@ -151,12 +153,10 @@ final class MetalVideoView: NSView {
     }
 
     private func updateLayerGeometry() {
-        let backingBounds = convertToBacking(bounds)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         metalLayer.frame = bounds
         metalLayer.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
-        metalLayer.drawableSize = backingBounds.size
         CATransaction.commit()
         onUpdate?()
     }

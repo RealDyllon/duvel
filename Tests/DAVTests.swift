@@ -338,6 +338,63 @@ private func storeTests() async throws {
     try await store.remove(value)
     try expect(try await store.servers().isEmpty, "remove server")
     try expect(try await store.authorization(for: value) == nil, "remove credentials")
+
+    let shared = try DAVServer(name: "Shared", root: value.root, account: value.account)
+    try await store.save(value, password: "shared-password")
+    try await store.save(shared, password: nil)
+    try await store.remove(value)
+    try expect(try await store.authorization(for: shared) != nil, "shared identity survives removal")
+    try await store.remove(shared)
+    try expect(try await store.authorization(for: shared) == nil, "last shared identity removes credentials")
+
+    try await store.save(value, password: "old-password")
+    let moved = try DAVServer(id: value.id, name: value.name,
+                              root: URL(string: "https://moved.dav.test/")!, account: value.account)
+    await store.failNextCredentialDeletion()
+    do {
+        try await store.save(moved, password: "new-password")
+        throw DAVTestFailure(label: "failed save cleanup accepted")
+    } catch DAVError.credentials {}
+    try expect(try await store.servers() == [moved], "save persists before deferred cleanup")
+    try expect(try await store.authorization(for: value) != nil, "failed save cleanup retains old credential")
+    let reopenedForSave = DAVStore(
+        metadataURL: directory.appendingPathComponent("servers.json"),
+        keychainServicePrefix: "Duvel.DAVTests.\(token).",
+        testKeychain: disposable
+    )
+    try await reopenedForSave.save(moved, password: nil)
+    try expect(try await reopenedForSave.authorization(for: value) == nil, "save retries persisted cleanup")
+    try await reopenedForSave.remove(moved)
+
+    try await reopenedForSave.save(value, password: "remove-password")
+    await reopenedForSave.failNextCredentialDeletion()
+    do {
+        try await reopenedForSave.remove(value)
+        throw DAVTestFailure(label: "failed remove cleanup accepted")
+    } catch DAVError.credentials {}
+    try expect(try await reopenedForSave.servers().isEmpty, "remove persists before deferred cleanup")
+    try expect(try await reopenedForSave.authorization(for: value) != nil, "failed remove cleanup retains credential")
+    let reopenedForRemove = DAVStore(
+        metadataURL: directory.appendingPathComponent("servers.json"),
+        keychainServicePrefix: "Duvel.DAVTests.\(token).",
+        testKeychain: disposable
+    )
+    try await reopenedForRemove.remove(value)
+    try expect(try await reopenedForRemove.authorization(for: value) == nil, "remove retries persisted cleanup")
+
+    let blockedParent = directory.appendingPathComponent("blocked-parent")
+    try Data().write(to: blockedParent)
+    let blockedStore = DAVStore(
+        metadataURL: blockedParent.appendingPathComponent("servers.json"),
+        keychainServicePrefix: "Duvel.DAVTests.\(token).Blocked.",
+        testKeychain: disposable
+    )
+    let unsaved = try server("https://unsaved.dav.test/")
+    do {
+        try await blockedStore.save(unsaved, password: "orphaned-password")
+        throw DAVTestFailure(label: "unwritable metadata accepted")
+    } catch DAVError.transport {}
+    try expect(try await blockedStore.authorization(for: unsaved) == nil, "failed save rolls back new credential")
 }
 
 func runDAVControlledTests() async throws {

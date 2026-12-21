@@ -147,8 +147,6 @@ DUVEL_EXPORT void duvel_update(DuvelSurface *surface, int width, int height,
     pthread_mutex_unlock(&surface->lock);
 
     if (changed) {
-        surface->layer.contentsScale = scale;
-        surface->layer.drawableSize = CGSizeMake(width, height);
         if (display_changed && displayID) {
             pthread_mutex_lock(&surface->link_lock);
             if (surface->display_link)
@@ -248,13 +246,16 @@ static bool mac_vk_check_visible(struct ra_ctx *ctx)
 {
     struct priv *p = ctx->priv;
     struct duvel_snapshot snapshot = duvel_snapshot(p->surface);
-    return snapshot.visible && snapshot.width > 0 && snapshot.height > 0;
+    return snapshot.visible && snapshot.width > 1 && snapshot.height > 1;
 }
 
 static bool resize(struct ra_ctx *ctx, struct duvel_snapshot snapshot)
 {
-    if (snapshot.width == 0 || snapshot.height == 0)
+    if (snapshot.width <= 1 || snapshot.height <= 1)
         return true;
+    // Apply one snapshot between frames, before Vulkan queries the surface.
+    struct priv *p = ctx->priv;
+    p->surface->layer.drawableSize = CGSizeMake(snapshot.width, snapshot.height);
     return ra_vk_ctx_resize(ctx, snapshot.width, snapshot.height);
 }
 

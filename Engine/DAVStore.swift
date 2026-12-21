@@ -2,9 +2,14 @@ import Foundation
 import Security
 
 actor DAVStore {
-    private struct CredentialIdentity: Hashable {
+    private struct CredentialIdentity: Codable, Hashable {
         let origin: String
         let account: String
+    }
+
+    private struct StoredState: Codable {
+        var servers: [DAVServer]
+        var pendingCredentialCleanup: [CredentialIdentity]
     }
 
     private let metadataURL: URL
@@ -23,6 +28,7 @@ actor DAVStore {
 
 #if DAV_SMOKE
     private var testKeychain: SecKeychain?
+    private var shouldFailNextCredentialDeletion = false
     init(metadataURL: URL, keychainServicePrefix: String, testKeychain: SecKeychain? = nil) {
         self.testKeychain = testKeychain
         self.metadataURL = metadataURL
@@ -31,8 +37,14 @@ actor DAVStore {
 #endif
 
     func servers() throws -> [DAVServer] {
-        try loadServers()
+        try loadState().servers
     }
+
+#if DAV_SMOKE
+    func failNextCredentialDeletion() {
+        shouldFailNextCredentialDeletion = true
+    }
+#endif
 
     /// A nil or empty password preserves only a credential with exactly the same
     /// origin and account. Changed identities require a destination credential
@@ -49,47 +61,65 @@ actor DAVStore {
             throw DAVError.invalidServer
         }
 
-        var servers = try loadServers()
-        let previous = servers.first(where: { $0.id == server.id })
+        var state = try loadState()
+        let previous = state.servers.first(where: { $0.id == server.id })
         let oldIdentity = previous.flatMap(identity(for:))
         let newIdentity = identity(for: server)
+        var wrotePassword = false
+        var passwordToRestore: Data?
 
         if let newIdentity {
             if let password, !password.isEmpty {
+                passwordToRestore = try readPassword(for: newIdentity)
                 try writePassword(Data(password.utf8), for: newIdentity)
+                wrotePassword = true
             } else if previous != nil, oldIdentity != newIdentity,
                       try readPassword(for: newIdentity) == nil {
                 throw DAVError.credentials
             }
         }
 
-        if let index = servers.firstIndex(where: { $0.id == server.id }) {
-            servers[index] = server
+        if let index = state.servers.firstIndex(where: { $0.id == server.id }) {
+            state.servers[index] = server
         } else {
-            servers.append(server)
+            state.servers.append(server)
         }
-        try writeServers(servers)
-
         if let oldIdentity, oldIdentity != newIdentity,
-           !servers.contains(where: { identity(for: $0) == oldIdentity }) {
-            try deletePassword(for: oldIdentity)
+           !state.servers.contains(where: { identity(for: $0) == oldIdentity }),
+           !state.pendingCredentialCleanup.contains(oldIdentity) {
+            state.pendingCredentialCleanup.append(oldIdentity)
         }
+        do {
+            try writeState(state)
+        } catch {
+            if wrotePassword, let newIdentity {
+                if let passwordToRestore {
+                    try? writePassword(passwordToRestore, for: newIdentity)
+                } else {
+                    try? deletePassword(for: newIdentity)
+                }
+            }
+            throw error
+        }
+        try cleanUpCredentials(in: &state)
     }
 
     func remove(_ server: DAVServer) throws {
-        var servers = try loadServers()
-        guard let index = servers.firstIndex(where: { $0.id == server.id }) else {
+        var state = try loadState()
+        guard let index = state.servers.firstIndex(where: { $0.id == server.id }) else {
+            try cleanUpCredentials(in: &state)
             return
         }
 
-        let removedIdentity = identity(for: servers[index])
-        servers.remove(at: index)
-        try writeServers(servers)
-
+        let removedIdentity = identity(for: state.servers[index])
+        state.servers.remove(at: index)
         if let removedIdentity,
-           !servers.contains(where: { identity(for: $0) == removedIdentity }) {
-            try deletePassword(for: removedIdentity)
+           !state.servers.contains(where: { identity(for: $0) == removedIdentity }),
+           !state.pendingCredentialCleanup.contains(removedIdentity) {
+            state.pendingCredentialCleanup.append(removedIdentity)
         }
+        try writeState(state)
+        try cleanUpCredentials(in: &state)
     }
 
     func authorization(for server: DAVServer) throws -> String? {
@@ -103,21 +133,29 @@ actor DAVStore {
         return "Basic " + credential.base64EncodedString()
     }
 
-    private func loadServers() throws -> [DAVServer] {
+    private func loadState() throws -> StoredState {
         guard FileManager.default.fileExists(atPath: metadataURL.path) else {
-            return []
+            return StoredState(servers: [], pendingCredentialCleanup: [])
         }
         do {
             let data = try Data(contentsOf: metadataURL)
-            return try JSONDecoder().decode([DAVServer].self, from: data).map {
+            let decoder = JSONDecoder()
+            if var state = try? decoder.decode(StoredState.self, from: data) {
+                state.servers = try state.servers.map {
+                    try DAVServer(id: $0.id, name: $0.name, root: $0.root, account: $0.account)
+                }
+                return state
+            }
+            let servers = try decoder.decode([DAVServer].self, from: data).map {
                 try DAVServer(id: $0.id, name: $0.name, root: $0.root, account: $0.account)
             }
+            return StoredState(servers: servers, pendingCredentialCleanup: [])
         } catch {
             throw DAVError.invalidResponse
         }
     }
 
-    private func writeServers(_ servers: [DAVServer]) throws {
+    private func writeState(_ state: StoredState) throws {
         do {
             let directory = metadataURL.deletingLastPathComponent()
             try FileManager.default.createDirectory(
@@ -125,7 +163,7 @@ actor DAVStore {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
-            let data = try JSONEncoder().encode(servers)
+            let data = try JSONEncoder().encode(state)
             try data.write(to: metadataURL, options: .atomic)
             try FileManager.default.setAttributes(
                 [.posixPermissions: 0o600],
@@ -134,6 +172,16 @@ actor DAVStore {
         } catch {
             throw DAVError.transport
         }
+    }
+
+    private func cleanUpCredentials(in state: inout StoredState) throws {
+        guard !state.pendingCredentialCleanup.isEmpty else { return }
+        let referenced = Set(state.servers.compactMap { identity(for: $0) })
+        for identity in state.pendingCredentialCleanup where !referenced.contains(identity) {
+            try deletePassword(for: identity)
+        }
+        state.pendingCredentialCleanup.removeAll()
+        try writeState(state)
     }
 
     private func identity(for server: DAVServer) -> CredentialIdentity? {
@@ -212,6 +260,12 @@ actor DAVStore {
     }
 
     private func deletePassword(for identity: CredentialIdentity) throws {
+        #if DAV_SMOKE
+        if shouldFailNextCredentialDeletion {
+            shouldFailNextCredentialDeletion = false
+            throw DAVError.credentials
+        }
+        #endif
         let status = SecItemDelete(scopedQuery(for: identity) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw DAVError.credentials

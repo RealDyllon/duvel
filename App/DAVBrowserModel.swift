@@ -42,6 +42,7 @@ final class DAVBrowserModel: ObservableObject {
     private let player: Player
     private let store: DAVServerStoring
     private let client: DAVDirectoryListing
+    private let willOpen: () -> Void
     private var backStack: [URL] = []
     private var forwardStack: [URL] = []
     private var navigationTask: Task<Void, Never>?
@@ -53,11 +54,13 @@ final class DAVBrowserModel: ObservableObject {
     init(
         player: Player,
         store: DAVServerStoring = DAVStore(),
-        client: DAVDirectoryListing = DAVClient()
+        client: DAVDirectoryListing = DAVClient(),
+        willOpen: @escaping () -> Void = {}
     ) {
         self.player = player
         self.store = store
         self.client = client
+        self.willOpen = willOpen
         Task { [weak self] in
             await self?.loadServers()
         }
@@ -289,10 +292,17 @@ final class DAVBrowserModel: ObservableObject {
               contains(entry.url, root: server.root)
         else { return }
 
+        let following = entries
+            .drop(while: { $0.url != entry.url })
+            .dropFirst()
+            .filter { !$0.isDirectory && $0.playable }
+        let queue = [entry] + following
+
         playbackGeneration &+= 1
         let generation = playbackGeneration
         playbackTask?.cancel()
         errorMessage = nil
+        willOpen()
         playbackTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -302,11 +312,7 @@ final class DAVBrowserModel: ObservableObject {
                       self.currentServer?.id == server.id
                 else { return }
 
-                let following = self.entries
-                    .drop(while: { $0.url != entry.url })
-                    .dropFirst()
-                    .filter { !$0.isDirectory && $0.playable }
-                let resources = ([entry] + following).map {
+                let resources = queue.map {
                     MediaResource(url: $0.url, authorization: authorization, davServerID: server.id)
                 }
                 self.player.openRemoteQueue(resources)

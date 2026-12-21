@@ -51,6 +51,7 @@ final class ApplePlayback {
     private var outputVolume: Float = 1
     private var outputMuted = false
     private var hasAudio = false
+    private(set) var audioIndex = -1
     private var fallbackPosition = 0.0
     private var lastSampleEnd = 0.0
     private var lastProgressPosition = 0.0
@@ -161,6 +162,7 @@ final class ApplePlayback {
         duration = 0
         profile = -1
         hasAudio = false
+        audioIndex = -1
         fallbackPosition = target
         lastSampleEnd = target
         lastProgressPosition = target
@@ -197,12 +199,14 @@ final class ApplePlayback {
             let duration = dv_duration(reader)
             let profile = Int(openedProfile)
             let hasAudio = state.hasAudio
+            let audioIndex = hasAudio ? Int(dv_audio_index(reader)) : -1
             DispatchQueue.main.async {
                 guard self.active, self.generation == generation else { return }
                 self.duration = duration.isFinite && duration > 0 ? duration : 0
                 self.readerReady = true
                 self.profile = profile
                 self.hasAudio = hasAudio
+                self.audioIndex = audioIndex
                 self.updateDiagnostics()
             }
             self.startRequests(generation: generation, timeline: timeline)
@@ -258,6 +262,7 @@ final class ApplePlayback {
         duration = 0
         profile = -1
         hasAudio = false
+        audioIndex = -1
         updateDiagnostics()
     }
 

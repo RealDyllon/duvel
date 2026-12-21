@@ -22,6 +22,8 @@ int dv_profile(DVReader *reader);
 // A negative value indicates an invalid reader.
 int dv_compatibility(DVReader *reader);
 bool dv_has_audio(DVReader *reader);
+// FFmpeg stream index for the selected audio stream, or -1 when unavailable.
+int dv_audio_index(DVReader *reader);
 double dv_duration(DVReader *reader);
 
 // Seeks to a zero-based presentation time, backward to the preceding keyframe.

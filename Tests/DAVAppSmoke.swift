@@ -1,5 +1,87 @@
 import SwiftUI
 
+private actor DAVPlaylistRaceStore: DAVServerStoring {
+    private let server: DAVServer
+    private var authorizationCalls = 0
+    private var pendingAuthorization: CheckedContinuation<String?, Error>?
+
+    init(server: DAVServer) {
+        self.server = server
+    }
+
+    func servers() async throws -> [DAVServer] { [server] }
+    func save(_ server: DAVServer, password: String?) async throws {}
+    func remove(_ server: DAVServer) async throws {}
+
+    func authorization(for server: DAVServer) async throws -> String? {
+        authorizationCalls += 1
+        guard authorizationCalls == 2 else { return nil }
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingAuthorization = continuation
+        }
+    }
+
+    func releaseAuthorization() {
+        pendingAuthorization?.resume(returning: nil)
+        pendingAuthorization = nil
+    }
+}
+
+private actor DAVPlaylistRaceClient: DAVDirectoryListing {
+    private let initial: [DAVEntry]
+    private let refreshed: [DAVEntry]
+    private var listCalls = 0
+
+    init(initial: [DAVEntry], refreshed: [DAVEntry]) {
+        self.initial = initial
+        self.refreshed = refreshed
+    }
+
+    func list(server: DAVServer, directory: URL, authorization: String?) async throws -> [DAVEntry] {
+        listCalls += 1
+        return listCalls == 1 ? initial : refreshed
+    }
+}
+
+@MainActor
+private func runDAVPlaylistRace(player: Player) async throws {
+    let server = try DAVServer(
+        name: "Playlist Race",
+        root: URL(string: "https://origin.dav.test/media/")!,
+        account: ""
+    )
+    let one = DAVEntry(url: server.root.appendingPathComponent("one.mp4"), name: "one.mp4", isDirectory: false, size: nil)
+    let two = DAVEntry(url: server.root.appendingPathComponent("two.mp4"), name: "two.mp4", isDirectory: false, size: nil)
+    let store = DAVPlaylistRaceStore(server: server)
+    let client = DAVPlaylistRaceClient(initial: [one, two], refreshed: [two])
+    var openIntents = 0
+    let model = DAVBrowserModel(
+        player: player,
+        store: store,
+        client: client,
+        willOpen: { openIntents += 1 }
+    )
+    model.selectServer(server)
+    for _ in 0..<240 where model.entries != [one, two] {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    guard model.entries == [one, two] else { throw DAVTestFailure(label: "playlist race setup") }
+
+    player.open(URL(fileURLWithPath: "/dev/null"))
+    DAVTestProtocol.reset()
+    model.open(one)
+    guard openIntents == 1 else { throw DAVTestFailure(label: "playlist open intent") }
+    model.refresh()
+    for _ in 0..<240 where model.entries != [two] {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    guard model.entries == [two] else { throw DAVTestFailure(label: "playlist folder change") }
+    await store.releaseAuthorization()
+    guard await DAVTestProtocol.waitForRequest(path: "/media/two.mp4") else {
+        throw DAVTestFailure(label: "playlist snapshot")
+    }
+}
+
 @MainActor
 func startDAVSmoke(window: NSWindow, player: Player, model: DAVBrowserModel) {
     DispatchQueue.global().asyncAfter(deadline: .now() + 25) {
@@ -30,7 +112,10 @@ func startDAVSmoke(window: NSWindow, player: Player, model: DAVBrowserModel) {
             try await runDAVControlledTests()
             print("PASS: dav controlled protocol parser and store")
             phase = "sidebar"
-            guard let item = NSApp.mainMenu?.items.first(where: { $0.title == "File" })?.submenu?.items.first(where: { $0.title == "WebDAV Browser" }), let action = item.action,
+            guard let fileMenu = NSApp.mainMenu?.items.first(where: { $0.title == "File" })?.submenu,
+                  let item = fileMenu.items.first(where: { $0.title == "WebDAV Browser" }), let action = item.action,
+                  let homeItem = fileMenu.items.first(where: { $0.title == "Home" }), let homeAction = homeItem.action,
+                  let home = window.contentView?.subviews.compactMap({ $0 as? NSHostingView<AppHomeView> }).first,
                   let sidebar = window.contentView?.subviews.compactMap({ $0 as? NSHostingView<DAVBrowser> }).first else { throw DAVTestFailure(label: phase) }
             try require(item.keyEquivalent == "o" && item.keyEquivalentModifierMask.contains(.control) && sidebar.isHidden, phase)
             for visible in [true, false, true] {
@@ -73,6 +158,15 @@ func startDAVSmoke(window: NSWindow, player: Player, model: DAVBrowserModel) {
             let gets = DAVTestProtocol.requests.filter { $0.method == "GET" }
             try require(gets.first?.url.path == "/media/one.mp4" && gets.allSatisfy { $0.authorization == nil }, phase)
             print("PASS: dav remote queue")
+            phase = "home playback"
+            try require(NSApp.sendAction(homeAction, to: homeItem.target, from: homeItem), phase)
+            try await eventually("show home") { !home.isHidden }
+            model.open(model.entries[0])
+            try await eventually("dismiss home") { home.isHidden }
+            print("PASS: dav home playback intent")
+            phase = "playlist race"
+            try await runDAVPlaylistRace(player: player)
+            print("PASS: dav playlist authorization race")
         } catch let failure as DAVTestFailure {
             print("FAIL: dav " + failure.label.filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "-" })
         } catch {

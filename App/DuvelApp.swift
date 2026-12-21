@@ -166,10 +166,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let browserModel = DAVBrowserModel(
             player: player,
             store: DAVStore.davSmoke,
-            client: DAVClient(configuration: .davSmoke)
+            client: DAVClient(configuration: .davSmoke),
+            willOpen: { [weak self] in self?.prepareForOpen() }
         )
         #else
-        let browserModel = DAVBrowserModel(player: player)
+        let browserModel = DAVBrowserModel(
+            player: player,
+            willOpen: { [weak self] in self?.prepareForOpen() }
+        )
         #endif
         let browserHostingView = NSHostingView(rootView: DAVBrowser(
             model: browserModel,
@@ -418,6 +422,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         player?.displayChanged(hdr: (screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1) > 1)
     }
 
+    private func prepareForOpen() {
+        openRequest &+= 1
+        recentMedia.willOpen()
+    }
+
     private func open(_ url: URL) {
         openRequest &+= 1
         guard let player else {
@@ -437,9 +446,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             open(recent.url)
             return
         }
-        openRequest &+= 1
+        prepareForOpen()
         let request = openRequest
-        recentMedia.willOpen()
         Task { [weak self] in
             guard let self, let player = self.player else { return }
             let servers = (try? await self.davStore.servers()) ?? []

@@ -363,6 +363,23 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                       let frenchSubtitles = player.subtitleTracks.first(where: { $0.title == "French subtitles" }) else {
                     throw NSError(domain: "Smoke", code: 11, userInfo: [NSLocalizedDescriptionKey: "generated track identities"])
                 }
+                let audio = [englishAudio, frenchAudio]
+                try p0Expect(PlaybackTrack.preferred(audio, subtitles: false, languages: ["fr-CA"])?.id == frenchAudio.id,
+                             "fr-CA selects fra audio")
+                try p0Expect(PlaybackTrack.preferred([frenchAudio, englishAudio], subtitles: false,
+                                                     languages: ["en-US"])?.id == englishAudio.id,
+                             "en-US selects eng audio")
+                try p0Expect(PlaybackTrack.preferred([englishSubtitles, frenchSubtitles], subtitles: true,
+                                                     languages: ["fr-CA"])?.id == frenchSubtitles.id,
+                             "fr-CA selects fre subtitles")
+                let preferred = Locale.preferredLanguages.lazy.compactMap {
+                    Locale.Language(identifier: $0).languageCode?.identifier
+                }.first { $0 == "fr" || $0 == "en" }
+                let expectedAudio = preferred == "fr" ? frenchAudio : englishAudio
+                let expectedSub = preferred.map { $0 == "fr" ? frenchSubtitles : englishSubtitles }
+                try await check("initial tracks follow system language") {
+                    player.selectedAudioID == expectedAudio.id && player.selectedSubtitleID == expectedSub?.id
+                }
                 player.seek(to: 1.5)
                 try await check("paused inside subtitle cue") { abs(player.position - 1.5) < 0.1 }
                 player.selectSubtitle(frenchSubtitles.id)
@@ -385,12 +402,14 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                 if includeAppleHandoffs {
                     try press(NSF12FunctionKey)
                     try await appleRendering("multi-track Apple rendering")
-                    player.selectAudio(frenchAudio.id)
-                    try await check("audio selection hands off from Apple") {
-                        !player.appleActive && player.paused && player.selectedAudioID == frenchAudio.id
+                    // Neither stream is default. FFmpeg prefers the second, non-HI stream.
+                    try await check("menu reflects native audio stream") {
+                        player.selectedAudioID == frenchAudio.id && player.selectedSubtitleID == nil
                     }
                     player.selectAudio(englishAudio.id)
-                    try await check("audio restored after Apple handoff") { player.selectedAudioID == englishAudio.id }
+                    try await check("audio selection hands off from Apple") {
+                        !player.appleActive && player.paused && player.selectedAudioID == englishAudio.id
+                    }
                 }
                 player.selectSubtitle(frenchSubtitles.id)
                 try await check("subtitle track switch") { player.selectedSubtitleID == frenchSubtitles.id }
@@ -426,11 +445,16 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                 // only uncached reads until the test observes a genuine rebuffer.
                 try PlaybackTestProtocol.prepare(file: URL(fileURLWithPath: "rebuffer.mkv"))
                 let remoteSwaps = duvel_frames(surface)
+                let staleEOFRequest = player.openID
                 player.openRemote(MediaResource(url: URL(string: "https://media.playback.test/rebuffer.mkv")!))
-                try p0Expect(player.isLoading, "remote open enters loading")
+                player.injectEndOfFileForTesting(request: staleEOFRequest)
+                try p0Expect(player.isLoading, "stale EOF preserves remote loading")
                 try await check("controlled remote presentation", timeout: 15) {
                     duvel_frames(surface) > remoteSwaps + 2 && !player.isLoading
                 }
+                player.injectEndOfFileForTesting(request: staleEOFRequest)
+                try p0Expect(player.playbackActivity.isActive && !player.buffering && !player.isLoading,
+                             "stale EOF preserves playback activity")
                 try await check("uncached playback enters rebuffering", timeout: 15) {
                     player.buffering && !player.isLoading
                 }
@@ -439,6 +463,26 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                     !player.buffering && !player.isLoading && !player.paused
                 }
 
+                let delayedURL = URL(string: "https://media.playback.test/delayed.mkv")!
+                let delayedHistory = RecentMediaModel(defaults: nil)
+                delayedHistory.record(delayedURL)
+                delayedHistory.saveResume(for: delayedURL, position: 18, duration: 40)
+                let delayedResume = PlaybackResumeModel(player: player, recents: delayedHistory)
+                try PlaybackTestProtocol.prepare(file: URL(fileURLWithPath: "rebuffer.mkv"))
+                player.openRemote(MediaResource(url: delayedURL))
+                try await check("remote restore awaiting uncached data", timeout: 15) {
+                    player.hasMedia && player.seekable && player.duration >= 39 &&
+                        player.diagnostics.contains("time=18.0/")
+                }
+                await settle(2.3)
+                delayedResume.saveNow()
+                try p0Expect(player.position < 15 && delayedHistory.resumePosition(for: delayedURL) == 18,
+                             "slow restore preserves saved progress")
+                PlaybackTestProtocol.releaseBuffer()
+                try await check("delayed restore lands", timeout: 15) {
+                    !player.buffering && player.position >= 17
+                }
+                delayedResume.stop()
                 // A longer generated clip permits a saved position outside both end margins.
                 let resumeURL = URL(fileURLWithPath: "resume.mov")
                 let resumeRecents = RecentMediaModel(defaults: nil)
@@ -449,8 +493,17 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                     player.hasMedia && player.seekable && player.duration >= 39 &&
                         resumeRecents.items.contains { $0.url == resumeURL.standardizedFileURL }
                 }
-                player.seek(to: 18)
-                try await check("position ready to save") { player.position >= 18 }
+                player.togglePause()
+                try await check("paused before rapid skips") { player.paused }
+                player.seek(to: 8)
+                try await check("rapid skip starting position") { abs(player.position - 8) < 0.2 }
+                player.seek(5)
+                player.seek(5)
+                try await check("two rapid skips accumulate while paused") {
+                    player.paused && abs(player.position - 18) < 0.2
+                }
+                player.togglePause()
+                try await check("position ready to save") { !player.paused && player.position >= 18 }
                 resumeModel.saveNow()
                 guard let savedPosition = resumeRecents.resumePosition(for: resumeURL) else {
                     throw P0TestFailure(label: "coordinator saves the current playback position")
@@ -482,7 +535,7 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                 return
             }
             if ProcessInfo.processInfo.environment["DUVEL_TRACKS_ONLY"] == "1" {
-                try await exerciseTracks(replacingWith: URL(fileURLWithPath: "SDR.mov"), includeAppleHandoffs: false)
+                try await exerciseTracks(replacingWith: URL(fileURLWithPath: "SDR.mov"))
                 try await exerciseTracks(replacingWith: URL(fileURLWithPath: "SDR.mov"), includeAppleHandoffs: false, webDAV: true)
                 print("PASS: playback tracks")
                 NSApp.terminate(nil)
@@ -569,6 +622,16 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
             await settle(0.25)
             player.togglePause()
             try await check("resume reacquires display assertion") { !player.paused && player.playbackActivity.isActive }
+            for step in 0..<40 {
+                let height: CGFloat = step.isMultiple(of: 2) ? 448 : 443
+                window.setContentSize(NSSize(width: width, height: height))
+                await settle(0.012)
+            }
+            let resizeFrames = duvel_frames(surface)
+            try await check("playback after rapid resize") {
+                duvel_frames(surface) > resizeFrames + 2 &&
+                    layer.drawableSize.height == 443 * window.backingScaleFactor
+            }
             player.seek(1)
             for (key, mode) in zip(NSF8FunctionKey...NSF11FunctionKey, [PictureMode.sdr, .hdr10, .dolbyVision, .automatic]) {
                 let swaps = duvel_frames(surface)

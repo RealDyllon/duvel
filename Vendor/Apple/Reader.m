@@ -1227,6 +1227,10 @@ bool dv_has_audio(DVReader *reader) {
     return reader && reader->audio;
 }
 
+int dv_audio_index(DVReader *reader) {
+    return reader ? reader->audioIndex : -1;
+}
+
 double dv_duration(DVReader *reader) {
     return reader ? reader->duration : 0;
 }
