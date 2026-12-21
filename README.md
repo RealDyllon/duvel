@@ -4,7 +4,26 @@ Duvel is a video player built for **watching Dolby Vision movies on Apple silico
 
 Duvel uses [mpv](https://github.com/mpv-player/mpv) as its playback engine through libmpv. Open a local file or paste an HTTPS link, switch audio and subtitle tracks, and resume from the home screen.
 
-[Download Duvel](https://github.com/RealDyllon/duvel/releases/latest) for macOS 15 or later. Unzip the download and move Duvel to Applications. This build is ad hoc signed and hasn’t been notarized by Apple, so macOS may block the first launch.
+## Install
+
+Requires an Apple silicon Mac running macOS 15 or later.
+
+1. Download the **arm64 ZIP** from the [latest release](https://github.com/RealDyllon/duvel/releases/latest).
+2. Unzip it, drag **Duvel.app** into **Applications**, then open it.
+3. If macOS says Apple can’t verify Duvel, dismiss the alert. Go to **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** next to Duvel, and confirm.
+
+Duvel is ad hoc signed and hasn’t been notarized by Apple. Only approve a copy you trust. If macOS reports malware or a damaged app, stop and [check Apple’s guidance](https://support.apple.com/en-us/102445).
+
+### Terminal alternative
+
+For the verification warning in step 3, you can remove the download quarantine flag from Duvel alone. First, in Terminal, type `shasum -a 256` followed by a space, drag the downloaded ZIP into the window, and press Return.
+
+Only continue if the checksum matches the SHA-256 value on the release page.
+
+```sh
+xattr -d com.apple.quarantine /Applications/Duvel.app
+open /Applications/Duvel.app
+```
 
 ## Keyboard shortcuts
 
