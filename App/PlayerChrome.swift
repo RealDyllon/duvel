@@ -302,9 +302,9 @@ struct PlayerChrome: View {
 
             HStack(spacing: 5) {
                 if !player.audioTracks.isEmpty {
-                    trackMenu(.audio, compact: compact)
+                    trackMenu(.audio)
                 }
-                trackMenu(.subtitles, compact: compact)
+                trackMenu(.subtitles)
 
                 Menu {
                     ForEach(PictureMode.allCases, id: \.self) { mode in
@@ -321,15 +321,17 @@ struct PlayerChrome: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "circle.lefthalf.filled")
-                        Text(player.mode.compactTitle)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(minHeight: 28)
+                    Text(player.mode.compactTitle)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .tracking(0.5)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 36, minHeight: 19)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 4)
+                                .strokeBorder(lineWidth: 1.2)
+                        }
+                        .frame(minHeight: 28)
+                        .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -434,7 +436,7 @@ struct PlayerChrome: View {
         .pickerStyle(.menu)
     }
 
-    private func trackMenu(_ kind: TrackMenuKind, compact: Bool) -> some View {
+    private func trackMenu(_ kind: TrackMenuKind) -> some View {
         let tracks = kind == .audio ? player.audioTracks : player.subtitleTracks
         let selectedID = kind == .audio ? player.selectedAudioID : player.selectedSubtitleID
         let fallback = kind == .audio ? "Audio" : "Off"
@@ -462,17 +464,11 @@ struct PlayerChrome: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: kind == .audio ? "waveform" : "captions.bubble")
-                if !compact {
-                    Text(selected?.title ?? fallback)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: 64, alignment: .leading)
-                }
-            }
-            .font(.system(size: 12, weight: .medium))
-            .frame(minWidth: 28, minHeight: 28)
+            Image(systemName: kind == .audio ? "waveform" : "captions.bubble")
+                .symbolVariant(kind == .subtitles && selectedID != nil ? .fill : .none)
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -535,10 +531,10 @@ private extension PictureMode {
     var compactTitle: String {
         switch self {
         case .sdr: return "SDR"
-        case .hdr10: return "HDR10"
-        case .dolbyVision: return "DV HDR"
-        case .automatic: return "Auto"
-        case .apple: return "Apple"
+        case .hdr10: return "HDR"
+        case .dolbyVision: return "DV"
+        case .automatic: return "AUTO"
+        case .apple: return "APPLE"
         }
     }
 
