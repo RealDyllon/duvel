@@ -17,6 +17,7 @@ private enum CoreUpdate {
     case duration(Double)
     case seekable(Bool)
     case media(Bool)
+    case loading(Bool)
     case buffering(Bool)
     case bufferedUntil(Double?)
     case volume(Double)
@@ -89,6 +90,7 @@ private final class EngineCore: @unchecked Sendable {
     private var pauseIntent = false
     private var paused = false
     private var hasActiveFile = false
+    private var presented = false
     private var reportedEndOfFile = false
     private var pendingAppleRestore: CoreHandoff?
     private var lastAppleHandoff: CoreHandoff?
@@ -104,17 +106,20 @@ private final class EngineCore: @unchecked Sendable {
         queue.async { self.load(url) }
     }
 
+    #if SMOKE
+    func trackOutput() -> (audioPTS: Double?, subtitle: String?) {
+        queue.sync {
+            guard let handle else { return (nil, nil) }
+            return (double(handle, "audio-pts"), string(handle, "sub-text"))
+        }
+    }
+    #endif
+
     func selectAudio(_ id: Int) {
         queue.async {
             guard let handle = self.handle, self.hasActiveFile,
                   self.audioTracks.contains(where: { $0.id == id }) else { return }
-            let status = self.setProperty(handle, "aid", String(id))
-            guard status >= 0 else {
-                self.update(.error("Unable to select the audio track: \(self.errorDescription(status))."))
-                return
-            }
-            self.selectedAudioID = id
-            self.publishTracks()
+            self.switchTrack(handle, property: "aid", id: id)
         }
     }
 
@@ -124,14 +129,27 @@ private final class EngineCore: @unchecked Sendable {
             if let id {
                 guard self.subtitleTracks.contains(where: { $0.id == id }) else { return }
             }
-            let status = self.setProperty(handle, "sid", id.map(String.init) ?? "no")
-            guard status >= 0 else {
-                self.update(.error("Unable to select the subtitle track: \(self.errorDescription(status))."))
-                return
-            }
-            self.selectedSubtitleID = id
-            self.publishTracks()
+            self.switchTrack(handle, property: "sid", id: id)
         }
+    }
+
+    private func switchTrack(_ handle: OpaquePointer, property: String, id: Int?) {
+        let position = lastAppleHandoff?.position ?? observedPosition(handle)
+        let status = setProperty(handle, property, id.map(String.init) ?? "no")
+        guard status >= 0 else {
+            update(.error("Unable to switch tracks: \(errorDescription(status))."))
+            refreshTracks(nativeDefaults: appleTrackDefaults)
+            return
+        }
+        // Read-ahead can leave the newly enabled stream without packets at
+        // the playhead. Re-prime it there, including a cue already in progress.
+        if id != nil, let position, boolean(handle, "seekable") == true {
+            let result = seekAbsolute(handle, position)
+            if result < 0 {
+                update(.error("Unable to resync playback: \(errorDescription(result))."))
+            }
+        }
+        refreshTracks(nativeDefaults: appleTrackDefaults)
     }
 
     private var remoteRequest: UInt64 = 0
@@ -316,6 +334,8 @@ private final class EngineCore: @unchecked Sendable {
             .appendingPathComponent("vulkan/icd.d/MoltenVK_icd.json").path,
            FileManager.default.fileExists(atPath: manifest) {
             setenv("VK_DRIVER_FILES", manifest, 1)
+            // Metal heap allocations can misalign HDR LUT uploads.
+            setenv("MVK_CONFIG_USE_MTLHEAP", "0", 1)
             setenv("VK_ICD_FILENAMES", manifest, 1)
         }
         guard let handle = mpv_create() else {
@@ -422,6 +442,7 @@ private final class EngineCore: @unchecked Sendable {
         activeEntry = nil
         staleEntries.removeAll()
         hasActiveFile = false
+        presented = false
         reportedEndOfFile = false
         pendingAppleRestore = nil
         lastAppleHandoff = nil
@@ -439,6 +460,7 @@ private final class EngineCore: @unchecked Sendable {
         update(.media(false))
         update(.duration(0))
         update(.seekable(false))
+        update(.loading(true))
         update(.buffering(false))
         update(.bufferedUntil(nil))
         update(.position(0))
@@ -469,6 +491,7 @@ private final class EngineCore: @unchecked Sendable {
         if status < 0 {
             loadRequests.removeValue(forKey: requestID)
             guard generation == requestGeneration else { return }
+            update(.loading(false))
             update(.error(currentRemote
                 ? "Unable to open remote stream. The link may be invalid or expired."
                 : "Unable to open the file: \(errorDescription(status))."))
@@ -664,6 +687,7 @@ private final class EngineCore: @unchecked Sendable {
         case "duration", "seekable", "demuxer-cache-duration", "volume", "mute":
             return .transport
         case "video-frame-info/pts":
+            guard property.format == MPV_FORMAT_DOUBLE, property.data != nil else { return nil }
             return .presentation
         case "track-list", "aid", "sid":
             return .tracks
@@ -697,6 +721,7 @@ private final class EngineCore: @unchecked Sendable {
             hasActiveFile = false
             update(.media(false))
             update(.seekable(false))
+            update(.loading(false))
             update(.buffering(false))
             update(.bufferedUntil(nil))
             if reason == MPV_END_FILE_REASON_ERROR {
@@ -730,7 +755,12 @@ private final class EngineCore: @unchecked Sendable {
             refreshTracks(nativeDefaults: appleTrackDefaults)
             refreshDiagnostics()
         case .presentation:
-            guard !shuttingDown, isCurrentFile() else { return }
+            guard !shuttingDown, hasActiveFile, isCurrentFile(), let handle else { return }
+            if !presented {
+                presented = true
+                updatePresentationObservation(handle)
+                update(.loading(false))
+            }
             refreshDiagnostics()
         case .pause(let value):
             if let value { paused = value }
@@ -744,13 +774,16 @@ private final class EngineCore: @unchecked Sendable {
             refreshTracks(nativeDefaults: appleTrackDefaults)
         case .endOfFile:
             guard !shuttingDown, hasActiveFile, isCurrentFile(), !reportedEndOfFile,
-                  currentRemote, let handle, boolean(handle, "eof-reached") == true else { return }
+                  let handle, boolean(handle, "eof-reached") == true else { return }
             reportedEndOfFile = true
+            update(.loading(false))
+            update(.buffering(false))
             refreshDiagnostics()
             update(.endOfFile(remoteRequest))
         case .commandReply(let request, let code):
             guard let requestGeneration = loadRequests.removeValue(forKey: request) else { return }
             guard !shuttingDown, requestGeneration == generation, code < 0 else { return }
+            update(.loading(false))
             update(.error(currentRemote
                 ? "Unable to open remote stream. The link may be invalid or expired."
                 : "Unable to open the file: \(errorDescription(code))."))
@@ -916,6 +949,8 @@ private final class EngineCore: @unchecked Sendable {
         }
         shuttingDown = true
         hasActiveFile = false
+        update(.loading(false))
+        update(.buffering(false))
         update(.shutdown)
     }
 
@@ -934,7 +969,7 @@ private final class EngineCore: @unchecked Sendable {
     }
 
     private func updatePresentationObservation(_ handle: OpaquePointer) {
-        if paused {
+        if !presented {
             _ = "video-frame-info/pts".withCString {
                 mpv_observe_property(handle, 3, $0, MPV_FORMAT_DOUBLE)
             }
@@ -1003,6 +1038,7 @@ final class Player: ObservableObject {
     @Published private(set) var duration = 0.0
     @Published private(set) var seekable = false
     @Published private(set) var hasMedia = false
+    @Published private(set) var isLoading = false
     @Published private(set) var buffering = false
     @Published private(set) var bufferedUntil: Double?
     @Published private(set) var volume = 1.0
@@ -1014,10 +1050,18 @@ final class Player: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var mode: PictureMode = .automatic
     @Published private(set) var appleActive = false
+    @Published private(set) var mediaURL: URL?
+    @Published private(set) var mediaDAVServerID: UUID?
+    @Published private(set) var openID: UInt64 = 0
+    @Published private(set) var userSeekID: UInt64 = 0
 
     let apple = ApplePlayback()
+    let playbackActivity = PlaybackActivity()
 
     private var core: EngineCore!
+    #if SMOKE
+    var trackOutput: (audioPTS: Double?, subtitle: String?) { core.trackOutput() }
+    #endif
     private var hdrDisplay = false
     private var engineStopped = false
     private var completions: [() -> Void] = []
@@ -1055,6 +1099,8 @@ final class Player: ObservableObject {
         guard !engineStopped else { return }
         remoteQueue.removeAll()
         guard url.isFileURL, url.host == nil || url.host?.isEmpty == true || url.host == "localhost" else {
+            isLoading = false
+            playbackActivity.stop()
             error = "Only local files are supported."
             return
         }
@@ -1071,8 +1117,12 @@ final class Player: ObservableObject {
         pendingAppleOffset = 0
         clearFallbackWarning()
         mode = .automatic
+        mediaURL = url
+        mediaDAVServerID = nil
+        openID = generation
         resetMediaState()
         error = nil
+        isLoading = true
 
         let request = generation
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1113,8 +1163,12 @@ final class Player: ObservableObject {
         pendingAppleOffset = 0
         clearFallbackWarning()
         mode = .automatic
+        mediaURL = resource.url
+        mediaDAVServerID = resource.davServerID
+        openID = generation
         resetMediaState()
         error = nil
+        isLoading = true
         core.openRemote(resource, request: generation)
     }
 
@@ -1134,6 +1188,7 @@ final class Player: ObservableObject {
 
     func seek(_ seconds: Double) {
         guard !engineStopped, seconds.isFinite else { return }
+        userSeekID &+= 1
         if appleActive {
             apple.seek(seconds)
             refreshApple()
@@ -1145,8 +1200,9 @@ final class Player: ObservableObject {
         }
     }
 
-    func seek(to seconds: Double) {
+    func seek(to seconds: Double, restoringResume: Bool = false) {
         guard !engineStopped, seconds.isFinite, hasMedia || activatingApple else { return }
+        if !restoringResume { userSeekID &+= 1 }
         let target = clampedDuration(max(0, seconds))
         if appleActive {
             apple.seek(to: target)
@@ -1186,7 +1242,6 @@ final class Player: ObservableObject {
         if pendingAppleRequest || (appleActive || activatingApple) && selectedAudioID != id {
             leaveAppleForTrackSelection()
         }
-        selectedAudioID = id
         core.selectAudio(id)
     }
 
@@ -1198,7 +1253,6 @@ final class Player: ObservableObject {
         if (appleActive || activatingApple || pendingAppleRequest), id != nil {
             leaveAppleForTrackSelection()
         }
-        selectedSubtitleID = id
         core.selectSubtitle(id)
     }
 
@@ -1213,6 +1267,8 @@ final class Player: ObservableObject {
         mode = appleFallback == .apple ? .automatic : appleFallback
         clearFallbackWarning()
         error = nil
+        isLoading = true
+        updatePlaybackActivity()
         core.restoreFromApple(target, paused: targetPause, mode: mode)
     }
 
@@ -1257,6 +1313,8 @@ final class Player: ObservableObject {
         clearFallbackWarning()
         error = nil
         if wasApple {
+            isLoading = true
+            updatePlaybackActivity()
             core.restoreFromApple(max(0, handoffPosition), paused: handoffPause, mode: mode)
         } else {
             if !mpvRequested, let url = currentURL {
@@ -1289,6 +1347,9 @@ final class Player: ObservableObject {
         stopApple()
         currentURL = nil
         currentRemote = false
+        mediaURL = nil
+        mediaDAVServerID = nil
+        openID = generation
         resetMediaState()
         completions.append(completion)
         guard completions.count == 1 else { return }
@@ -1337,6 +1398,8 @@ final class Player: ObservableObject {
         let request = generation
         stopApple()
         activatingApple = true
+        isLoading = true
+        updatePlaybackActivity()
         appleSnapshot = nil
         pendingApplePause = nil
         pendingAppleOffset = 0
@@ -1368,6 +1431,7 @@ final class Player: ObservableObject {
                     self.pendingAppleOffset = 0
                     self.activatingApple = false
                     self.appleActive = true
+                    self.isLoading = false
                     self.apple.layer.isHidden = false
                     self.error = nil
                     self.startAppleTimer()
@@ -1388,7 +1452,9 @@ final class Player: ObservableObject {
         let fallback = appleFallback
         stopApple()
         mode = fallback
+        isLoading = true
         showFallbackWarning("Apple playback unavailable (\(reason)); using gpu-next.")
+        updatePlaybackActivity()
         core.restoreFromApple(target, paused: targetPause, mode: fallback)
     }
 
@@ -1411,6 +1477,7 @@ final class Player: ObservableObject {
         bufferedUntil = apple.bufferedUntil
         paused = apple.paused
         diagnostics = apple.diagnostics
+        updatePlaybackActivity()
     }
 
     private func clampedDuration(_ value: Double) -> Double {
@@ -1423,17 +1490,26 @@ final class Player: ObservableObject {
         duration = 0
         seekable = false
         hasMedia = false
+        isLoading = false
         buffering = false
         bufferedUntil = nil
         audioTracks = []
         subtitleTracks = []
         selectedAudioID = nil
         selectedSubtitleID = nil
+        playbackActivity.stop()
+    }
+
+    private func updatePlaybackActivity() {
+        playbackActivity.update(
+            isPlaying: !engineStopped && hasMedia && !paused && !buffering && error == nil
+        )
     }
 
     private func showFallbackWarning(_ message: String) {
         fallbackWarningTimer?.invalidate()
         error = message
+        updatePlaybackActivity()
         let request = generation
         let timer = Timer(timeInterval: 6, repeats: false) { [weak self] timer in
             MainActor.assumeIsolated {
@@ -1441,6 +1517,7 @@ final class Player: ObservableObject {
                 self.error = nil
                 self.fallbackWarningTimer?.invalidate()
                 self.fallbackWarningTimer = nil
+                self.updatePlaybackActivity()
             }
         }
         fallbackWarningTimer = timer
@@ -1468,15 +1545,26 @@ final class Player: ObservableObject {
         case .position(let value):
             if !appleActive && !activatingApple { position = value }
         case .paused(let value):
-            if !appleActive && !activatingApple { paused = value }
+            if !appleActive && !activatingApple {
+                paused = value
+                updatePlaybackActivity()
+            }
         case .duration(let value):
             if !appleActive && !activatingApple, duration != value { duration = value }
         case .seekable(let value):
             if !appleActive && !activatingApple, seekable != value { seekable = value }
         case .media(let value):
-            if !appleActive && !activatingApple, hasMedia != value { hasMedia = value }
+            if !appleActive && !activatingApple {
+                hasMedia = value
+                updatePlaybackActivity()
+            }
+        case .loading(let value):
+            if !appleActive && !activatingApple { isLoading = value }
         case .buffering(let value):
-            if !appleActive && !activatingApple, buffering != value { buffering = value }
+            if !appleActive && !activatingApple {
+                buffering = value
+                updatePlaybackActivity()
+            }
         case .bufferedUntil(let value):
             if !appleActive && !activatingApple, bufferedUntil != value { bufferedUntil = value }
         case .volume(let value):
@@ -1490,14 +1578,23 @@ final class Player: ObservableObject {
             selectedAudioID = audioID
             selectedSubtitleID = subtitleID
         case .endOfFile(let request):
+            isLoading = false
+            buffering = false
+            playbackActivity.stop()
             guard currentRemote, generation == request, remoteQueue.count > 1 else { return }
             remoteQueue.removeFirst()
             openRemote(remoteQueue[0], continuingQueue: true)
         case .error(let value):
             if !appleActive && !activatingApple {
                 if value == nil, fallbackWarningTimer != nil { return }
-                if value != nil { clearFallbackWarning() }
+                if value != nil {
+                    isLoading = false
+                    buffering = false
+                    playbackActivity.stop()
+                    clearFallbackWarning()
+                }
                 error = value
+                updatePlaybackActivity()
             }
         case .shutdown:
             generation &+= 1

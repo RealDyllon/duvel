@@ -55,7 +55,7 @@ func startDirectSmoke(window: NSWindow, player: Player, surface: OpaquePointer) 
             }.value
 
             guard let fileMenu = NSApp.mainMenu?.items.first(where: { $0.title == "File" })?.submenu,
-                  let directItem = fileMenu.items.first(where: { $0.title == "Open Direct URL…" }),
+                  let directItem = fileMenu.items.first(where: { $0.title == "Open URL…" }),
                   let action = directItem.action,
                   directItem.keyEquivalent == "o",
                   directItem.keyEquivalentModifierMask == [.command, .shift],

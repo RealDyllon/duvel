@@ -74,6 +74,42 @@ private enum TrackMenuKind {
     case audio, subtitles
 }
 
+struct PlaybackLoadingView: View {
+    @ObservedObject var player: Player
+
+    private var isVisible: Bool {
+        player.error == nil && (player.isLoading || player.buffering)
+    }
+
+    var body: some View {
+        Group {
+            if isVisible {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white)
+                    Text(player.isLoading ? "Opening media…" : "Buffering…")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(.regularMaterial, in: Capsule())
+                .overlay {
+                    Capsule().stroke(.white.opacity(0.16), lineWidth: 1)
+                }
+                .padding(.top, 24)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("playbackLoadingIndicator")
+                .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.15), value: isVisible)
+    }
+}
+
 struct PlayerChrome: View {
     @ObservedObject var model: InterfaceState
     @ObservedObject var player: Player
@@ -199,11 +235,7 @@ struct PlayerChrome: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.black.opacity(0.48))
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
+            .background(.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(.white.opacity(0.12), lineWidth: 1)

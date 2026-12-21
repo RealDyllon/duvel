@@ -55,6 +55,8 @@ private final class DirectTestProtocol: URLProtocol, @unchecked Sendable {
             respond(status: 200, headers: [:], body: Data("redirected".utf8))
         case "/error":
             respond(status: 404, headers: [:], body: Data("missing".utf8))
+        case "/ranges" where request.value(forHTTPHeaderField: "Range") == "bytes=0-":
+            respond(status: 200, headers: ["Accept-Ranges": "bytes"], body: Self.payload)
         case "/full200":
             respond(status: 200, headers: [:], body: Self.payload)
         case "/bad-range":
@@ -197,6 +199,12 @@ func runDirectTransportTests() throws {
     let tail = try readAll(seeking)
     try expect(tail.count == 7168 && tail.first == 0 && tail[1] == 1, "206 seek bytes")
     try expect(DirectTestProtocol.requests.contains { $0.range == "bytes=1024-" }, "206 range request")
+
+    let advertised = controlledReader(resource("https://origin.direct.test/ranges"))
+    _ = try readAll(advertised)
+    try expect(advertised.seek(1025) == 1025, "advertised ranges after full response")
+    let suffix = try readAll(advertised)
+    try expect(suffix == all.dropFirst(1025), "range bytes after full response")
 
     let full200 = controlledReader(resource("https://origin.direct.test/full200"))
     var firstByte: UInt8 = 0

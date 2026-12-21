@@ -24,6 +24,7 @@ struct HTTPSOrigin: Hashable, Sendable {
 struct MediaResource: Sendable {
     let url: URL
     let authorization: String?
+    let davServerID: UUID?
 
     static func direct(_ text: String) -> MediaResource? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -36,9 +37,10 @@ struct MediaResource: Sendable {
         return MediaResource(url: url)
     }
 
-    init(url: URL, authorization: String? = nil) {
+    init(url: URL, authorization: String? = nil, davServerID: UUID? = nil) {
         self.url = url
         self.authorization = authorization
+        self.davServerID = davServerID
     }
 
     func request(for target: URL, offset: Int64) -> URLRequest? {

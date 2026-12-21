@@ -17,8 +17,9 @@ stage="$(mktemp -d "$out/.Duvel.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Duvel.app"
 # Only package explicitly selected sources and build products.
-mkdir -p "$app/Contents/MacOS" "$out/apple"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/apple"
 cp App/Info.plist "$app/Contents/"
+cp App/Duvel.icns "$app/Contents/Resources/"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 brew_prefix="$(brew --prefix)"
 pkg_config="$brew_prefix/opt/pkgconf/bin/pkg-config"

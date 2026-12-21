@@ -47,10 +47,9 @@ struct HomeView: View {
                             .padding(.bottom, 14)
                     }
 
-                    HStack(spacing: 10) {
-                        action("Open Movie", systemImage: "folder", prominent: !canResume, action: onOpen)
-                        action("Open URL", systemImage: "link", action: onOpenURL)
-                        action("WebDAV Browser", systemImage: "network", action: onOpenWebDAV)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { movieActions }
+                        VStack(spacing: 10) { movieActions }
                     }
                     .padding(.bottom, 38)
 
@@ -69,23 +68,25 @@ struct HomeView: View {
         .accessibilityIdentifier("duvel.home")
     }
 
+    @ViewBuilder
+    private var movieActions: some View {
+        action("Open Movie", systemImage: "folder", prominent: !canResume, action: onOpen)
+        action("Open URL", systemImage: "link", action: onOpenURL)
+        action("WebDAV Browser", systemImage: "network", action: onOpenWebDAV)
+    }
+
     private var header: some View {
         VStack(spacing: 10) {
-            Image(systemName: "play.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(.white.opacity(0.1))
-                }
-                .padding(.bottom, 6)
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 96, height: 96)
+                .accessibilityHidden(true)
 
             Text("Duvel")
                 .font(.system(size: 42, weight: .semibold, design: .rounded))
                 .tracking(-1)
-            Text("Your movies, beautifully played.")
+            Text("Experience your movies in Dolby Vision")
                 .font(.title3)
                 .foregroundStyle(.secondary)
         }

@@ -307,7 +307,7 @@ final class DAVBrowserModel: ObservableObject {
                     .dropFirst()
                     .filter { !$0.isDirectory && $0.playable }
                 let resources = ([entry] + following).map {
-                    MediaResource(url: $0.url, authorization: authorization)
+                    MediaResource(url: $0.url, authorization: authorization, davServerID: server.id)
                 }
                 self.player.openRemoteQueue(resources)
                 self.playbackTask = nil

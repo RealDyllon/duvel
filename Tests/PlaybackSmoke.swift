@@ -1,9 +1,171 @@
 import AppKit
+import Combine
 import CoreVideo
 import MachO
 import QuartzCore
 import SwiftUI
 
+// Serves only a synthetic URL and gates uncached bytes to force a real mpv rebuffer.
+private final class PlaybackTestProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private static var payload = Data()
+    private static var gated = true
+    private static let gateOffset = 4 * 1024 * 1024
+
+    private let state = NSLock()
+    private var stopped = false
+    private var offset = 0
+
+    static func prepare(file: URL, gate: Bool = true) throws {
+        let data = try Data(contentsOf: file, options: .mappedIfSafe)
+        lock.withLock {
+            payload = data
+            gated = gate
+        }
+        if gate { try p0Expect(data.count > gateOffset, "rebuffer fixture exceeds its initial cache") }
+    }
+
+    static func releaseBuffer() {
+        lock.withLock { gated = false }
+    }
+
+    private static var streamData: Data { lock.withLock { payload } }
+    private static var isGated: Bool { lock.withLock { gated } }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "media.playback.test"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let data = Self.streamData
+        if let range = request.value(forHTTPHeaderField: "Range"), range.hasPrefix("bytes=") {
+            let start = range.dropFirst(6).split(separator: "-", maxSplits: 1).first
+                .flatMap { Int($0) } ?? 0
+            offset = max(0, min(start, data.count))
+        }
+        var headers = [
+            "Accept-Ranges": "bytes",
+            "Content-Type": "video/x-matroska",
+            "Content-Length": String(data.count - offset)
+        ]
+        if offset > 0 {
+            headers["Content-Range"] = "bytes \(offset)-\(data.count - 1)/\(data.count)"
+        }
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: offset > 0 ? 206 : 200,
+            httpVersion: nil, headerFields: headers
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        scheduleChunk()
+    }
+
+    override func stopLoading() {
+        state.withLock { stopped = true }
+    }
+
+    private func scheduleChunk() {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) {
+            self.deliverChunk()
+        }
+    }
+
+    private func deliverChunk() {
+        state.lock()
+        guard !stopped else {
+            state.unlock()
+            return
+        }
+        let offset = self.offset
+        state.unlock()
+        let data = Self.streamData
+        guard offset < data.count else {
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        // Leave container metadata at the tail readable before playback starts.
+        if offset >= Self.gateOffset, offset < data.count - 1024 * 1024, Self.isGated {
+            scheduleChunk()
+            return
+        }
+        let end = min(offset + 64 * 1024, data.count)
+        client?.urlProtocol(self, didLoad: data.subdata(in: offset..<end))
+        state.withLock { self.offset = end }
+        scheduleChunk()
+    }
+}
+
+extension URLSessionConfiguration {
+    static var playbackSmoke: URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PlaybackTestProtocol.self]
+        return configuration
+    }
+}
+
+private struct P0TestFailure: Error {
+    let label: String
+}
+
+private func p0Expect(_ condition: @autoclosure () -> Bool, _ label: String) throws {
+    if !condition() { throw P0TestFailure(label: label) }
+}
+
+@MainActor
+private func runP0StateTests() throws {
+    var began: [(options: ProcessInfo.ActivityOptions, token: ObjectIdentifier)] = []
+    var ended: [ObjectIdentifier] = []
+    var activity: PlaybackActivity? = PlaybackActivity(
+        beginActivity: { options, _ in
+            let token = NSObject()
+            began.append((options, ObjectIdentifier(token)))
+            return token
+        },
+        endActivity: { ended.append(ObjectIdentifier($0)) }
+    )
+    try p0Expect(activity?.isActive == false, "display assertion starts released")
+    activity?.update(isPlaying: true)
+    activity?.update(isPlaying: true)
+    try p0Expect(activity?.isActive == true && began.count == 1 && ended.isEmpty,
+                 "playing acquires one display assertion")
+    try p0Expect(began[0].options.contains(.idleDisplaySleepDisabled),
+                 "display assertion disables idle display sleep")
+    activity?.update(isPlaying: false)
+    activity?.update(isPlaying: false)
+    try p0Expect(activity?.isActive == false && ended == began.map(\.token),
+                 "pause releases the same display assertion once")
+    activity?.update(isPlaying: true)
+    activity?.stop()
+    activity?.stop()
+    try p0Expect(ended.count == 2 && ended == began.map(\.token),
+                 "stop releases a reacquired assertion once")
+    activity?.update(isPlaying: true)
+    activity = nil
+    try p0Expect(ended.count == 3 && ended == began.map(\.token),
+                 "deinit balances the final display assertion")
+
+    let url = URL(fileURLWithPath: "/tmp/duvel-p0-resume.mov")
+    let recents = RecentMediaModel(defaults: nil)
+    recents.record(url)
+    recents.saveResume(for: url, position: 14.9, duration: 40)
+    try p0Expect(recents.resumePosition(for: url) == nil,
+                 "early playback is not resumable")
+    recents.saveResume(for: url, position: 18, duration: 40)
+    try p0Expect(recents.resumePosition(for: url) == 18,
+                 "unfinished playback stores its position")
+    recents.saveResume(for: url, position: .nan, duration: 40)
+    recents.saveResume(for: url, position: 20, duration: .infinity)
+    try p0Expect(recents.resumePosition(for: url) == 18,
+                 "invalid transport updates preserve the last valid position")
+    recents.saveResume(for: url, position: 25, duration: 40)
+    try p0Expect(recents.resumePosition(for: url) == nil,
+                 "reaching the end margin clears the saved position")
+    recents.saveResume(for: url, position: 20, duration: 40)
+    recents.clear()
+    try p0Expect(recents.items.isEmpty && recents.resumePosition(for: url) == nil,
+                 "clearing history clears resume positions")
+}
 // Capture only the AppKit-hosted controls. Video, the desktop, and other windows
 // are siblings of this view and therefore cannot enter the image.
 @MainActor
@@ -48,7 +210,12 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
             fflush(stdout)
         }
         do {
+            try runP0StateTests()
+            try p0Expect(player.isLoading, "initial open enters loading before presentation")
             try await check("initial playback") { duvel_frames(surface) > 8 && player.diagnostics.contains("videotoolbox") }
+            try p0Expect(!player.isLoading && !player.buffering,
+                         "initial presentation leaves loading without rebuffering")
+            try await check("playing acquires display assertion") { player.playbackActivity.isActive }
             report("4K HEVC")
             let images = (0..<_dyld_image_count()).compactMap { _dyld_get_image_name($0).map(String.init(cString:)) }
             let bundled = images.filter { $0.contains("/Duvel.app/Contents/Frameworks/") }
@@ -168,9 +335,18 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                     try captureControls(window)
                 }
             }
-            @MainActor func exerciseTracks(replacingWith sdr: URL, includeAppleHandoffs: Bool = true) async throws {
+            @MainActor func exerciseTracks(replacingWith sdr: URL, includeAppleHandoffs: Bool = true, webDAV: Bool = false) async throws {
                 // Generated multi-program media exercises discovery and real selection changes.
-                player.open(URL(fileURLWithPath: "tracks.mkv"))
+                let file = URL(fileURLWithPath: "tracks.mkv")
+                if webDAV {
+                    try PlaybackTestProtocol.prepare(file: file, gate: false)
+                    player.openRemote(MediaResource(
+                        url: URL(string: "https://media.playback.test/tracks.mkv")!,
+                        authorization: "Basic dGVzdDp0ZXN0", davServerID: UUID()
+                    ))
+                } else {
+                    player.open(file)
+                }
                 try await check("audio and subtitle track discovery") {
                     player.audioTracks.count == 2 && player.subtitleTracks.count == 2 &&
                         player.audioTracks.contains { $0.title == "English AAC" } &&
@@ -187,10 +363,25 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                       let frenchSubtitles = player.subtitleTracks.first(where: { $0.title == "French subtitles" }) else {
                     throw NSError(domain: "Smoke", code: 11, userInfo: [NSLocalizedDescriptionKey: "generated track identities"])
                 }
+                player.seek(to: 1.5)
+                try await check("paused inside subtitle cue") { abs(player.position - 1.5) < 0.1 }
+                player.selectSubtitle(frenchSubtitles.id)
+                try await check("French cue while paused") { player.trackOutput.subtitle == "Sous-titre français" }
+                player.selectSubtitle(englishSubtitles.id)
+                try await check("English cue while paused") { player.trackOutput.subtitle == "English subtitle" }
+                player.selectSubtitle(nil)
+                try await check("cue cleared") { (player.trackOutput.subtitle ?? "").isEmpty }
                 player.selectAudio(frenchAudio.id)
-                try await check("audio track switch") { player.selectedAudioID == frenchAudio.id }
+                try press(32)
+                try await check("French audio plays") {
+                    player.selectedAudioID == frenchAudio.id && (player.trackOutput.audioPTS ?? 0) > 1.8
+                }
                 player.selectAudio(englishAudio.id)
-                try await check("audio track switch back") { player.selectedAudioID == englishAudio.id }
+                try await check("English audio plays after live switch") {
+                    player.selectedAudioID == englishAudio.id && (player.trackOutput.audioPTS ?? 0) > 2.2
+                }
+                try press(32)
+                try await check("pause after audio switches") { player.paused }
                 if includeAppleHandoffs {
                     try press(NSF12FunctionKey)
                     try await appleRendering("multi-track Apple rendering")
@@ -230,8 +421,69 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
                     player.audioTracks.isEmpty && player.subtitleTracks.isEmpty
                 }
             }
+            @MainActor func exerciseP0Playback() async throws {
+                // The synthetic stream presents from its initial bytes, then starves
+                // only uncached reads until the test observes a genuine rebuffer.
+                try PlaybackTestProtocol.prepare(file: URL(fileURLWithPath: "rebuffer.mkv"))
+                let remoteSwaps = duvel_frames(surface)
+                player.openRemote(MediaResource(url: URL(string: "https://media.playback.test/rebuffer.mkv")!))
+                try p0Expect(player.isLoading, "remote open enters loading")
+                try await check("controlled remote presentation", timeout: 15) {
+                    duvel_frames(surface) > remoteSwaps + 2 && !player.isLoading
+                }
+                try await check("uncached playback enters rebuffering", timeout: 15) {
+                    player.buffering && !player.isLoading
+                }
+                PlaybackTestProtocol.releaseBuffer()
+                try await check("refilled cache leaves rebuffering", timeout: 15) {
+                    !player.buffering && !player.isLoading && !player.paused
+                }
+
+                // A longer generated clip permits a saved position outside both end margins.
+                let resumeURL = URL(fileURLWithPath: "resume.mov")
+                let resumeRecents = RecentMediaModel(defaults: nil)
+                let resumeModel = PlaybackResumeModel(player: player, recents: resumeRecents)
+                player.open(resumeURL)
+                try p0Expect(player.isLoading, "opening resumable media enters loading")
+                try await check("coordinator records opened media", timeout: 15) {
+                    player.hasMedia && player.seekable && player.duration >= 39 &&
+                        resumeRecents.items.contains { $0.url == resumeURL.standardizedFileURL }
+                }
+                player.seek(to: 18)
+                try await check("position ready to save") { player.position >= 18 }
+                resumeModel.saveNow()
+                guard let savedPosition = resumeRecents.resumePosition(for: resumeURL) else {
+                    throw P0TestFailure(label: "coordinator saves the current playback position")
+                }
+                player.open(resumeURL)
+                try p0Expect(player.isLoading, "reopening resumable media enters loading")
+                try await check("saved playback position restored", timeout: 15) {
+                    player.hasMedia && player.seekable && player.duration >= 39 &&
+                        abs(player.position - savedPosition) <= 2
+                }
+                try await check("restored playback advances") {
+                    !player.paused && player.position > 18 && player.playbackActivity.isActive
+                }
+                player.seek(30)
+                try await check("end clears restored position and display assertion", timeout: 15) {
+                    player.paused && resumeRecents.resumePosition(for: resumeURL) == nil &&
+                        !player.playbackActivity.isActive && !player.buffering && !player.isLoading
+                }
+                resumeModel.stop()
+            }
+            if ProcessInfo.processInfo.environment["DUVEL_P0_ONLY"] == "1" {
+                try press(32)
+                try await check("pause releases display assertion") { player.paused && !player.playbackActivity.isActive }
+                try press(32)
+                try await check("resume reacquires display assertion") { !player.paused && player.playbackActivity.isActive }
+                try await exerciseP0Playback()
+                print("PASS: playback P0")
+                NSApp.terminate(nil)
+                return
+            }
             if ProcessInfo.processInfo.environment["DUVEL_TRACKS_ONLY"] == "1" {
                 try await exerciseTracks(replacingWith: URL(fileURLWithPath: "SDR.mov"), includeAppleHandoffs: false)
+                try await exerciseTracks(replacingWith: URL(fileURLWithPath: "SDR.mov"), includeAppleHandoffs: false, webDAV: true)
                 print("PASS: playback tracks")
                 NSApp.terminate(nil)
                 return
@@ -240,7 +492,7 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
             await settle(0.2)
             try press(NSF6FunctionKey)
             try press(32)
-            try await check("pause") { player.paused }
+            try await check("pause releases display assertion") { player.paused && !player.playbackActivity.isActive }
 
             // Exercise the real SwiftUI hit targets, not Player's seek API.
             guard let hosting = window.contentView?.subviews.compactMap({ $0 as? NSHostingView<PlayerChrome> }).first else {
@@ -316,7 +568,7 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
             try await check("paused resize") { layer.drawableSize != oldSize && layer.drawableSize.width > 1 }
             await settle(0.25)
             player.togglePause()
-            try await check("resume") { !player.paused }
+            try await check("resume reacquires display assertion") { !player.paused && player.playbackActivity.isActive }
             player.seek(1)
             for (key, mode) in zip(NSF8FunctionKey...NSF11FunctionKey, [PictureMode.sdr, .hdr10, .dolbyVision, .automatic]) {
                 let swaps = duvel_frames(surface)
@@ -401,10 +653,14 @@ func startSmoke(window: NSWindow, player: Player, layer: CAMetalLayer, surface: 
 
             try await exerciseTracks(replacingWith: sdr)
             player.seek(30)
-            try await check("end of file") { player.paused }
+            try await check("end of file releases display assertion") {
+                player.paused && !player.playbackActivity.isActive && !player.buffering && !player.isLoading
+            }
             let finalSwaps = duvel_frames(surface)
             try press(32)
             try await check("replay") { !player.paused && duvel_frames(surface) > finalSwaps + 5 }
+
+            try await exerciseP0Playback()
 
             // Optional public conformance fixtures; generic coverage never depends on them.
             if let fixture = ProcessInfo.processInfo.environment["DUVEL_DV5"], !fixture.isEmpty,

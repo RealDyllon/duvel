@@ -8,6 +8,10 @@ extension Notification.Name {
     static let duvelToggleBrowser = Notification.Name("duvelToggleBrowser")
 }
 
+private final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 @main
 enum DuvelApp {
     @MainActor static func main() {
@@ -29,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var appleVideoView: AppleVideoView?
     private var hostingView: NSHostingView<PlayerChrome>?
     private var homeHostingView: NSHostingView<AppHomeView>?
+    private var loadingHostingView: PassthroughHostingView<PlaybackLoadingView>?
     private var browserHostingView: NSHostingView<DAVBrowser>?
     #if SMOKE || DIRECT_SMOKE || DAV_SMOKE
     private let recentMedia = RecentMediaModel(defaults: nil)
@@ -36,8 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let recentMedia = RecentMediaModel()
     #endif
     private var homeObserver: AnyCancellable?
-    private var pendingRecent: RecentMedia?
-    private var hadMedia = false
+    private var playbackResume: PlaybackResumeModel?
     private var browserModel: DAVBrowserModel?
     private weak var browserReturnFocus: NSResponder?
     private var browserVisible = false
@@ -47,8 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var player: Player?
     private var interface: InterfaceState?
     private let directURLPanel = DirectURLPanel()
+    private let davStore = DAVStore()
     private var shortcutMonitor: Any?
     private var pendingURL: URL?
+    private var openRequest: UInt64 = 0
     private var terminationRequested = false
     private var cleanedUp = false
 
@@ -120,33 +126,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             onOpen: { [weak self] in self?.presentOpenPanel() },
             onOpenURL: { [weak self] in self?.presentDirectURL() },
             onOpenWebDAV: { [weak self] in self?.setBrowserVisible(true) },
-            onOpenRecent: { [weak self] recent in self?.open(recent.url) },
+            onOpenRecent: { [weak self] recent in self?.openRecent(recent) },
             onResume: { [weak self] in self?.resumePlayback() }
         ))
+        homeHostingView.clipsToBounds = true
         homeHostingView.frame = container.bounds
         homeHostingView.autoresizingMask = [.width, .height]
         homeHostingView.layer?.backgroundColor = .clear
         container.addSubview(homeHostingView, positioned: .above, relativeTo: hostingView)
+
+        let loadingHostingView = PassthroughHostingView(rootView: PlaybackLoadingView(player: player))
+        loadingHostingView.frame = container.bounds
+        loadingHostingView.autoresizingMask = [.width, .height]
+        loadingHostingView.layer?.backgroundColor = .clear
+        container.addSubview(loadingHostingView, positioned: .above, relativeTo: homeHostingView)
 
         self.window = window
         self.videoView = videoView
         self.appleVideoView = appleVideoView
         self.hostingView = hostingView
         self.homeHostingView = homeHostingView
+        self.loadingHostingView = loadingHostingView
         self.metalLayer = layer
         self.surface = surface
         self.player = player
         self.interface = interface
+        playbackResume = PlaybackResumeModel(player: player, recents: recentMedia)
         homeObserver = recentMedia.$homeRequested
             .combineLatest(player.$hasMedia)
             .sink { [weak self] requested, hasMedia in
                 guard let self else { return }
                 self.homeHostingView?.isHidden = !(requested || !hasMedia)
-                if hasMedia, !hadMedia, let pendingRecent {
-                    recentMedia.record(pendingRecent.url)
-                    self.pendingRecent = nil
-                }
-                hadMedia = hasMedia
                 if requested, hasMedia, !player.paused {
                     player.togglePause()
                 }
@@ -228,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             cleanedUp = true
             return .terminateNow
         }
+        playbackResume?.saveNow()
         window?.orderOut(nil)
         player.shutdown { [weak self] in
             guard let self else { return }
@@ -302,7 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.beginSheetModal(for: window) { [weak self] response in
-            if response == .OK, let url = panel.url { self?.player?.open(url) }
+            if response == .OK, let url = panel.url { self?.open(url) }
         }
     }
 
@@ -372,6 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         )
         hostingView?.frame = contentFrame
         homeHostingView?.frame = contentFrame
+        loadingHostingView?.frame = contentFrame
         browserHostingView.frame = NSRect(
             x: container.bounds.width - width,
             y: 0,
@@ -401,16 +413,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func open(_ url: URL) {
+        openRequest &+= 1
         guard let player else {
             pendingURL = url
             return
         }
-        pendingRecent = RecentMedia(url: url)
         recentMedia.willOpen()
         if url.isFileURL {
             player.open(url)
         } else if let resource = MediaResource.direct(url.absoluteString) {
             player.openRemote(resource)
+        }
+    }
+
+    private func openRecent(_ recent: RecentMedia) {
+        guard recent.isRemote, let davServerID = recent.davServerID else {
+            open(recent.url)
+            return
+        }
+        openRequest &+= 1
+        let request = openRequest
+        recentMedia.willOpen()
+        Task { [weak self] in
+            guard let self, let player = self.player else { return }
+            let servers = (try? await self.davStore.servers()) ?? []
+            guard request == self.openRequest else { return }
+            guard let server = servers.first(where: {
+                $0.id == davServerID && DAVParser.contains(recent.url, root: $0.root)
+            }) else {
+                self.showUnavailableDAVServer()
+                return
+            }
+            let authorization = try? await self.davStore.authorization(for: server)
+            guard request == self.openRequest else { return }
+            player.openRemote(MediaResource(
+                url: recent.url,
+                authorization: authorization,
+                davServerID: davServerID
+            ))
+        }
+    }
+
+    private func showUnavailableDAVServer() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "WebDAV Server Unavailable"
+        alert.informativeText = "The server for this recent item is no longer configured or no longer contains this file. Repair or add the server in WebDAV Browser, then try again."
+        alert.addButton(withTitle: "Open WebDAV Browser")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            setBrowserVisible(true)
         }
     }
 
@@ -468,7 +520,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         homeObserver?.cancel()
         homeObserver = nil
         videoView?.onUpdate = nil
+        playbackResume?.stop()
+        playbackResume = nil
         browserHostingView?.removeFromSuperview()
+        loadingHostingView?.removeFromSuperview()
         homeHostingView?.removeFromSuperview()
         hostingView?.removeFromSuperview()
         appleVideoView?.removeFromSuperview()
@@ -476,6 +531,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window?.contentView = nil
         window?.delegate = nil
         browserHostingView = nil
+        loadingHostingView = nil
         browserModel = nil
         browserReturnFocus = nil
         homeHostingView = nil

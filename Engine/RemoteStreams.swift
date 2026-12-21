@@ -57,6 +57,8 @@ final class RemoteStreams {
         // Reader construction and all I/O stay outside the registry lock.
         #if DAV_SMOKE
         let reader = HTTPReader(resource, configuration: .davSmoke)
+        #elseif SMOKE
+        let reader = HTTPReader(resource, configuration: .playbackSmoke)
         #else
         let reader = HTTPReader(resource)
         #endif

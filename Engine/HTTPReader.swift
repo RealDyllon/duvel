@@ -241,7 +241,9 @@ final class HTTPReader {
                 disposition = .cancel
                 break
             }
-            seekable = false
+            // Some WebDAV servers return the full file for bytes=0- but
+            // honor later byte ranges. Still require 206 for nonzero offsets.
+            seekable = http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() == "bytes"
             responseKind = .sequential
             totalSize = http.expectedContentLength >= 0 ? http.expectedContentLength : nil
             responseReceived = true
