@@ -63,3 +63,5 @@ Run these from a logged-in macOS desktop. Each command builds and launches a sep
 ./build.sh --smoke         # Playback, seeking, tracks, and resume
 ./build.sh --direct-smoke  # HTTPS transport and playback
 ```
+
+For packaging and publishing a build, see the [release guide](docs/RELEASE.md).
