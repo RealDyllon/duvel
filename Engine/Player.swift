@@ -5,9 +5,87 @@ enum PictureMode: String, CaseIterable {
     case sdr, hdr10, dolbyVision, automatic, apple
 }
 
+struct SubtitleStyle: Codable, Equatable, Sendable {
+    enum Font: String, Codable, CaseIterable {
+        case automatic = "Default", helvetica = "Helvetica Neue", avenir = "Avenir Next"
+        case georgia = "Georgia", menlo = "Menlo"
+    }
+
+    enum TextColor: String, Codable, CaseIterable {
+        case white = "White", yellow = "Yellow", cyan = "Cyan"
+
+        var hex: String {
+            switch self {
+            case .white: "#FFFFFF"
+            case .yellow: "#FFFF00"
+            case .cyan: "#00FFFF"
+            }
+        }
+    }
+
+    enum Background: String, Codable, CaseIterable {
+        case none = "None", translucent = "Translucent Black", black = "Solid Black"
+    }
+
+    var size = 100
+    var font = Font.automatic
+    var bold = false
+    var color = TextColor.white
+    var background = Background.none
+
+    var properties: [(String, String)] {
+        // Scaling alone can preserve authored ASS styles and positioning.
+        let override = font != .automatic || bold || color != .white || background != .none
+        let boxed = background != .none
+        return [
+            ("sub-scale", String(Double(size) / 100)),
+            ("sub-ass-override", override ? "force" : "scale"),
+            ("sub-font", font == .automatic ? "sans-serif" : font.rawValue),
+            ("sub-bold", bold ? "yes" : "no"),
+            ("sub-color", color.hex),
+            ("sub-border-style", boxed ? "background-box" : "outline-and-shadow"),
+            ("sub-back-color", background == .black ? "#FF000000" : "#AF000000"),
+            ("sub-shadow-offset", boxed ? "4" : "0")
+        ]
+    }
+
+    private static let key = "subtitleStyle"
+
+    static func load() -> Self {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let style = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+        return style
+    }
+
+    func save() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key)
+    }
+}
+
 struct PlaybackTrack: Identifiable, Equatable, Sendable {
     let id: Int
     let title: String
+    let language: String?
+    let codec: String?
+
+    var menuTitle: String {
+        let name = language ?? title
+        guard let codec, !codec.isEmpty, codec.lowercased() != "unknown" else {
+            return name == title ? name : "\(name) — \(title)"
+        }
+        let format: String
+        switch codec.lowercased() {
+        case "subrip": format = "SRT"
+        case "hdmv_pgs_subtitle": format = "PGS"
+        case "dvd_subtitle": format = "VobSub"
+        case "mov_text": format = "TX3G"
+        default: format = codec.uppercased()
+        }
+        let label = "\(name) [\(format)]"
+        let detail = title.lowercased()
+        let generic = [name, "\(name) subtitles", "\(name) \(format)", label, format]
+        return generic.contains(where: { $0.lowercased() == detail }) ? label : "\(label) — \(title)"
+    }
 }
 
 private enum CoreUpdate {
@@ -114,6 +192,15 @@ private final class EngineCore: @unchecked Sendable {
         }
     }
     #endif
+
+    func applySubtitleStyle(_ style: SubtitleStyle) {
+        queue.async {
+            guard let handle = self.handle else { return }
+            for (name, value) in style.properties {
+                self.setProperty(handle, name, value)
+            }
+        }
+    }
 
     func selectAudio(_ id: Int) {
         queue.async {
@@ -885,10 +972,13 @@ private final class EngineCore: @unchecked Sendable {
                   let typePointer = typeNode.pointee.u.string else { continue }
             let kind = String(cString: typePointer)
             guard kind == "audio" || kind == "sub" else { continue }
+            let language = trackString(fields, named: "lang").flatMap { code -> String? in
+                guard !code.isEmpty, code != "und" else { return nil }
+                return Locale(identifier: "en").localizedString(forLanguageCode: code) ?? code
+            }
             let title = trackString(fields, named: "title").flatMap { $0.isEmpty ? nil : $0 }
-                ?? trackString(fields, named: "lang").flatMap { $0.isEmpty ? nil : $0 }
-                ?? "\(kind == "audio" ? "Audio" : "Subtitle") \(id)"
-            let track = PlaybackTrack(id: id, title: title)
+                ?? language ?? "\(kind == "audio" ? "Audio" : "Subtitle") \(id)"
+            let track = PlaybackTrack(id: id, title: title, language: language, codec: trackString(fields, named: "codec"))
             if kind == "audio" {
                 audio.append(track)
                 if let defaultNode = trackField(fields, named: "default"),
@@ -1032,6 +1122,13 @@ private final class EngineCore: @unchecked Sendable {
 
 @MainActor
 final class Player: ObservableObject {
+    @Published var subtitleStyle = SubtitleStyle.load() {
+        didSet {
+            subtitleStyle.save()
+            core.applySubtitleStyle(subtitleStyle)
+        }
+    }
+
     @Published private(set) var diagnostics = "vo=n/a | dv=n/a | decoder=n/a | hwdec=n/a"
     @Published private(set) var paused = false
     @Published private(set) var position = 0.0
@@ -1093,6 +1190,7 @@ final class Player: ObservableObject {
                 DispatchQueue.main.async { self?.receive(update) }
             }
         }
+        core.applySubtitleStyle(subtitleStyle)
     }
 
     func open(_ url: URL) {

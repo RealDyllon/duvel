@@ -9,6 +9,7 @@ final class InterfaceState: ObservableObject {
     let player: Player
     let layer: CAMetalLayer
     var surface: OpaquePointer?
+    @Published var isFullscreen = false
     @Published var showingDiagnostics = false
 
     init(player: Player, layer: CAMetalLayer, surface: OpaquePointer) {
@@ -340,7 +341,13 @@ struct PlayerChrome: View {
                 .help("Dynamic range (F8–F12)")
 
                 if !narrow {
-                    chromeButton("Toggle Full Screen", systemImage: "arrow.up.left.and.arrow.down.right", identifier: "duvel.fullscreen", focus: .fullscreen, action: onFullscreen)
+                    chromeButton(
+                        model.isFullscreen ? "Exit Full Screen" : "Enter Full Screen",
+                        systemImage: model.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                        identifier: "duvel.fullscreen",
+                        focus: .fullscreen,
+                        action: onFullscreen
+                    )
 
                     Menu {
                         Section("Open") {
@@ -350,6 +357,7 @@ struct PlayerChrome: View {
                             Button("WebDAV Browser…", systemImage: "network", action: toggleWebDAVBrowser)
                         }
                         Section("Playback") {
+                            subtitleOptions
                             Button("Toggle Hardware Decoding") {
                                 player.toggleHardware()
                             }
@@ -402,11 +410,35 @@ struct PlayerChrome: View {
         .help(label)
     }
 
+    private var subtitleOptions: some View {
+        Menu("Subtitle Options", systemImage: "textformat.size") {
+            Picker("Size", selection: $player.subtitleStyle.size) {
+                ForEach([75, 90, 100, 110, 125, 150, 200], id: \.self) { size in
+                    Text("\(size)%").tag(size)
+                }
+            }
+            Picker("Font", selection: $player.subtitleStyle.font) {
+                ForEach(SubtitleStyle.Font.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Toggle("Bold", isOn: $player.subtitleStyle.bold)
+            Picker("Text Color", selection: $player.subtitleStyle.color) {
+                ForEach(SubtitleStyle.TextColor.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Background", selection: $player.subtitleStyle.background) {
+                ForEach(SubtitleStyle.Background.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Divider()
+            Button("Reset to Defaults") { player.subtitleStyle = SubtitleStyle() }
+                .disabled(player.subtitleStyle == SubtitleStyle())
+        }
+        .pickerStyle(.menu)
+    }
+
     private func trackMenu(_ kind: TrackMenuKind, compact: Bool) -> some View {
         let tracks = kind == .audio ? player.audioTracks : player.subtitleTracks
         let selectedID = kind == .audio ? player.selectedAudioID : player.selectedSubtitleID
         let fallback = kind == .audio ? "Audio" : "Off"
-        let value = tracks.first(where: { $0.id == selectedID })?.title ?? fallback
+        let selected = tracks.first(where: { $0.id == selectedID })
 
         return Menu {
             if kind == .subtitles {
@@ -426,14 +458,14 @@ struct PlayerChrome: View {
                     case .subtitles: player.selectSubtitle(track.id)
                     }
                 } label: {
-                    trackChoiceLabel(track.title, selected: selectedID == track.id)
+                    trackChoiceLabel(track.menuTitle, selected: selectedID == track.id)
                 }
             }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: kind == .audio ? "waveform" : "captions.bubble")
                 if !compact {
-                    Text(value)
+                    Text(selected?.title ?? fallback)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(maxWidth: 64, alignment: .leading)
@@ -447,7 +479,7 @@ struct PlayerChrome: View {
         .fixedSize()
         .focused($focus, equals: kind == .audio ? ChromeFocus.audio : .subtitles)
         .accessibilityLabel(kind == .audio ? "Audio track" : "Subtitle track")
-        .accessibilityValue(value)
+        .accessibilityValue(selected?.menuTitle ?? fallback)
         .accessibilityIdentifier(kind == .audio ? "duvel.audio" : "duvel.subtitles")
         .help(kind == .audio ? "Audio track" : "Subtitle track")
     }

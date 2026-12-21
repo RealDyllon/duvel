@@ -261,8 +261,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowDidMiniaturize(_ notification: Notification) { publishSurfaceState() }
     func windowDidDeminiaturize(_ notification: Notification) { publishSurfaceState() }
     func windowDidResize(_ notification: Notification) { updateBrowserFrame() }
-    func windowDidEnterFullScreen(_ notification: Notification) { updateBrowserFrame() }
-    func windowDidExitFullScreen(_ notification: Notification) { updateBrowserFrame() }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        interface?.isFullscreen = true
+        updateBrowserFrame()
+    }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        interface?.isFullscreen = false
+        updateBrowserFrame()
+    }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard !terminationRequested else { return false }
